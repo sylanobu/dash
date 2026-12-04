@@ -1,0 +1,159 @@
+# Build an UNSIGNED .ipa of Muse Dash (Expo SDK 58) for SideStore sideloading.
+#
+# Why this exists: EAS Build fails in its PREPARE_CREDENTIALS phase for this
+# unsigned device build, so the build runs directly on a GitHub-hosted Mac.
+# No Expo account, no Apple Developer account, no certificates and no
+# provisioning profiles are involved. SideStore signs the unsigned .ipa on
+# the device with the user's free Apple ID when installing.
+#
+# Toolchain facts (verified 2026-12-04):
+# - Expo SDK 58 / React Native 0.88 needs Node 22.13+ and Xcode 26.4+ at
+#   minimum; Xcode 27.1 is the SDK-58 recommended toolchain.
+# - GitHub's `macos-26` image ships Xcode 26.0.1 through 26.6 (default 26.6)
+#   and no Xcode 27; Xcode 27 lives on the separate preview label `xcode-27`.
+# - This workflow therefore runs on `macos-26` and selects the newest
+#   installed Xcode 27 if the image ever carries one, otherwise it builds
+#   with the image default (26.6), which satisfies the SDK 58 minimum.
+#   The exact toolchain used is printed in the log (`xcodebuild -version`).
+# - Scheme/workspace names come from the app name "Muse Dash" in app.json:
+#   workspace ios/MuseDash.xcworkspace, scheme MuseDash. The
+#   "Show workspace and schemes" step fails loudly if that ever changes.
+#
+# Binary assets: the app icon and splash PNGs are binary files that were not
+# part of the text snapshot that seeded this repository. The
+# "Generate placeholder assets" step synthesizes simple placeholder PNGs for
+# any missing asset so prebuild cannot fail on a missing file. Replace them
+# with the real artwork by uploading the PNGs to assets/ in this repo.
+
+name: Build unsigned .ipa
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build unsigned .ipa
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      EXPO_NO_TELEMETRY: "1"
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Select Xcode (newest 27 if installed, else image default)
+        run: |
+          set -euo pipefail
+          if ls -d /Applications/Xcode_27*.app >/dev/null 2>&1; then
+            XCODE_APP="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -n 1)"
+            echo "Selecting ${XCODE_APP}"
+            sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
+          else
+            echo "No Xcode 27 on this image; using default: $(xcode-select -p)"
+          fi
+          xcodebuild -version
+          pod --version
+
+      - name: Generate placeholder assets (only for files missing from the repo)
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import os, struct, zlib
+
+          def png(path, size, rgb):
+              w = h = size
+              raw = b""
+              row = bytes(rgb) * w
+              for _ in range(h):
+                  raw += b"\x00" + row
+              def chunk(typ, data):
+                  c = struct.pack(">I", len(data)) + typ + data
+                  c += struct.pack(">I", zlib.crc32(typ + data) & 0xFFFFFFFF)
+                  return c
+              ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+              data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+              with open(path, "wb") as f:
+                  f.write(data)
+              print("placeholder:", path, len(data), "bytes")
+
+          targets = {
+              "assets/icon.png": (1024, (59, 91, 255)),
+              "assets/splash-icon.png": (1024, (59, 91, 255)),
+              "assets/favicon.png": (256, (59, 91, 255)),
+              "assets/android-icon-foreground.png": (1024, (59, 91, 255)),
+              "assets/android-icon-background.png": (1024, (230, 244, 254)),
+              "assets/android-icon-monochrome.png": (1024, (59, 91, 255)),
+          }
+          for path, (size, rgb) in targets.items():
+              if not os.path.exists(path):
+                  png(path, size, rgb)
+              else:
+                  print("present, kept:", path)
+          PYEOF
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Generate native iOS project (Expo prebuild)
+        # --clean regenerates ios/ from app.json; ios/ is gitignored (CNG).
+        # No Expo login needed: prebuild is fully local.
+        run: npx expo prebuild --platform ios --non-interactive --clean
+
+      - name: Install CocoaPods
+        # Prebuild already runs pod install; this is a cheap no-op safety net
+        # if that step is ever skipped.
+        run: |
+          cd ios
+          pod install
+
+      - name: Show workspace and schemes
+        run: xcodebuild -list -workspace ios/MuseDash.xcworkspace
+
+      - name: Build unsigned .app
+        run: |
+          xcodebuild clean build \
+            -workspace ios/MuseDash.xcworkspace \
+            -scheme MuseDash \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package .ipa
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/MuseDash.app"
+          test -d "${APP_PATH}" || { echo "::error::${APP_PATH} not found"; exit 1; }
+          rm -rf Payload MuseDash.ipa
+          mkdir -p Payload
+          cp -R "${APP_PATH}" Payload/
+          # ditto preserves symlinks/resource forks inside the .app bundle.
+          ditto -c -k --sequesterRsrc --keepParent Payload MuseDash.ipa
+          rm -rf Payload
+          ls -lh MuseDash.ipa
+          unzip -l MuseDash.ipa
+
+      - name: Upload unsigned .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-dash-ipa
+          path: MuseDash.ipa
+          if-no-files-found: error
+          retention-days: 30
