@@ -1,0 +1,71 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from 'react';
+import { loginWithPassword, setApiToken } from './api';
+import { setCalUnauthorizedHandler } from './calStore';
+import { clearToken, loadToken, saveToken } from './storage';
+
+interface AuthState {
+  token: string | null;
+  ready: boolean;
+  signIn: (password: string) => Promise<void>;
+  signOut: () => Promise<void>;
+}
+
+const Ctx = createContext<AuthState>({
+  token: null,
+  ready: false,
+  signIn: async () => {},
+  signOut: async () => {},
+});
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [token, setToken] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const t = await loadToken();
+      if (t) {
+        setApiToken(t);
+        setToken(t);
+      }
+      setReady(true);
+    })();
+  }, []);
+
+  const signIn = useCallback(async (password: string) => {
+    const t = await loginWithPassword(password);
+    await saveToken(t);
+    setApiToken(t);
+    setToken(t);
+  }, []);
+
+  const signOut = useCallback(async () => {
+    await clearToken();
+    setApiToken(null);
+    setToken(null);
+  }, []);
+
+  // Phase 11: カレンダーストアの取得が 401 になったらログアウトへ寄せる
+  useEffect(() => {
+    setCalUnauthorizedHandler(() => {
+      void signOut();
+    });
+    return () => setCalUnauthorizedHandler(null);
+  }, [signOut]);
+
+  return (
+    <Ctx.Provider value={{ token, ready, signIn, signOut }}>
+      {children}
+    </Ctx.Provider>
+  );
+}
+
+export function useAuth(): AuthState {
+  return useContext(Ctx);
+}

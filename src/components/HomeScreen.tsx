@@ -1,0 +1,978 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import {
+  ApiError,
+  DashData,
+  DashRecord,
+  DashTask,
+  fetchData,
+  recordDelete,
+  recordLabelParts,
+  recordStart,
+  recordStop,
+  recordUpdate,
+  taskDelete,
+  taskSetDate,
+  toggleTask,
+} from '../lib/api';
+import { PILL_SPRING } from '../lib/anim';
+import { useAuth } from '../lib/AuthContext';
+import {
+  daysBetween,
+  fmtDateJa,
+  fmtDateMd,
+  fmtDurMin,
+  fmtElapsed,
+  fmtTime,
+  nowIsoJst,
+} from '../lib/date';
+import { toIsoLocal } from '../lib/lifeBlocks';
+import {
+  getOpenRecord,
+  setOpenRecordLocal,
+  syncOpenRecord,
+  useOpenRecord,
+} from '../lib/timerStore';
+import { hapticLight, hapticSelection, hapticSuccess } from '../lib/haptics';
+import { C, FONT, common } from '../lib/theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTabBarClearance } from '../lib/useTabBarClearance';
+import { GlassFill } from './GlassFill';
+import { RecordEditPopup, RecordSaveValues, TaskEditPopup } from './EditPopups';
+import { Input, PickerField } from './fields';
+import FocusScreen from './FocusScreen';
+import {
+  Btn,
+  Flash,
+  FocusIcon,
+  MetaPart,
+  StreakClockIcon,
+  TaskRow,
+  useFlash,
+} from './ui';
+
+/** 計測中の経過表示（1秒ごとに進む）。fontSize はフォーカス画面用 */
+export function Elapsed({
+  startIso,
+  fontSize,
+}: {
+  startIso: string;
+  fontSize?: number;
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const sec = (nowMs - Date.parse(startIso)) / 1000;
+  return (
+    <Text
+      style={[
+        styles.elapsed,
+        fontSize ? { fontSize, lineHeight: Math.round(fontSize * 1.15) } : null,
+      ]}
+    >
+      {fmtElapsed(sec)}
+    </Text>
+  );
+}
+
+/** LIVE ドット（Web の pulse: 1.6s で opacity .25 まで） */
+export function LiveDot({ size = 8 }: { size?: number }) {
+  const op = useSharedValue(1);
+  useEffect(() => {
+    const id = setInterval(() => {
+      op.value = withTiming(op.value === 1 ? 0.25 : 1, { duration: 800 });
+    }, 800);
+    return () => clearInterval(id);
+  }, [op]);
+  const anim = useAnimatedStyle(() => ({ opacity: op.value }));
+  return (
+    <Animated.View
+      style={[
+        { width: size, height: size, borderRadius: size / 2, backgroundColor: C.red },
+        anim,
+      ]}
+    />
+  );
+}
+
+/** セグメント進捗（Web の .pbar: 高さ6・地 rgba(20,24,32,.10)・青フィル・右に %） */
+function ProgressBar({ ratio }: { ratio: number }) {
+  const w = useSharedValue(0);
+  useEffect(() => {
+    // Phase 13（項目A）: バネはサイドバーのピル基準（PILL_SPRING）に統一
+    w.value = withSpring(ratio, PILL_SPRING);
+  }, [ratio, w]);
+  const anim = useAnimatedStyle(() => ({
+    transform: [{ scaleX: w.value }],
+  }));
+  return (
+    <View style={styles.pbarTrack}>
+      <Animated.View style={[styles.pbarFill, anim]} />
+    </View>
+  );
+}
+
+export function taskMetaParts(t: DashTask): MetaPart[] {
+  const parts: MetaPart[] = [];
+  if (t.est) parts.push({ key: 'est', text: `目安 ${fmtDurMin(t.est)}` });
+  if (t.subject) parts.push({ key: 'sub', text: t.subject });
+  return parts;
+}
+
+export function overdueMetaParts(t: DashTask, today: string): MetaPart[] {
+  const dd = daysBetween((t.date || '').slice(0, 10), today);
+  const parts: MetaPart[] = [
+    { key: 'over', text: `${dd}日超過`, kind: 'over' },
+    { key: 'date', text: `${fmtDateMd(t.date)}の分` },
+  ];
+  return parts.concat(taskMetaParts(t));
+}
+
+export default function HomeScreen() {
+  const { signOut } = useAuth();
+  const bottomClearance = useTabBarClearance(28);
+  const insets = useSafeAreaInsets();
+  const [data, setData] = useState<DashData | null>(null);
+  const [err, setErr] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [sel, setSel] = useState('');
+  const [freeName, setFreeName] = useState('');
+  const [toast, flash] = useFlash();
+  const [editRecord, setEditRecord] = useState<DashRecord | null>(null);
+  const [editTask, setEditTask] = useState<DashTask | null>(null);
+  const [focusOpen, setFocusOpen] = useState(false);
+  const { width: winW } = useWindowDimensions();
+  // 計測中セッションは全画面共通の単一ストアから読む（Phase 7）
+  const open = useOpenRecord();
+  const startPromiseRef = React.useRef<Promise<void> | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const d = await fetchData();
+      setData(d);
+      syncOpenRecord(d.openRecord);
+      setErr('');
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        await signOut();
+        return;
+      }
+      setErr('読み込みに失敗しました');
+    }
+  }, [signOut]);
+
+  useEffect(() => {
+    // 初回データ取得（以降は pull-to-refresh / 操作後の再取得）
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    load();
+  }, [load]);
+
+  // Phase 10（項目14）: 目標時間（タスクの目安）に到達したら触覚のみ。
+  // （Phase 18 で終了サウンドはユーザー判断により廃止。音は鳴らさない）
+  // 計測中レコード名と一致するタスクの est を目標にする。前面表示中のみ
+  // （この画面がマウントされている間だけタイマーが生きる）。
+  const openId = open?.id;
+  const openStart = open?.start;
+  const openName = open?.name;
+  useEffect(() => {
+    if (!openId || !openStart || !openName || !data) return;
+    const task =
+      data.todayTasks.find((t) => t.title === openName) ||
+      data.kadai.find((t) => t.title === openName);
+    const est = task?.est;
+    if (!est) return;
+    const remainMs = est * 60000 - (Date.now() - Date.parse(openStart));
+    if (remainMs <= 0) return;
+    const id = setTimeout(() => {
+      if (getOpenRecord()?.id !== openId) return; // 既に停止済みなら何もしない
+      hapticSuccess();
+    }, remainMs);
+    return () => clearTimeout(id);
+  }, [openId, openStart, openName, data]);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
+  }, [load]);
+
+  const toggle = useCallback(
+    async (item: DashTask) => {
+      const next = !item.done;
+      setData((d) =>
+        d
+          ? {
+              ...d,
+              todayTasks: d.todayTasks.map((t) =>
+                t.id === item.id ? { ...t, done: next } : t
+              ),
+              kadai: d.kadai.map((t) =>
+                t.id === item.id ? { ...t, done: next } : t
+              ),
+            }
+          : d
+      );
+      try {
+        await toggleTask(item.id, next);
+        if (next) {
+          flash('完了しました', {
+            label: '元に戻す',
+            onPress: async () => {
+              await toggleTask(item.id, false).catch(() => {});
+              load();
+            },
+          });
+        }
+      } catch {
+        flash('保存に失敗しました。もう一度お試しください');
+        load();
+      }
+    },
+    [flash, load]
+  );
+
+  /**
+   * タイマー開始（描画優先）: サーバー応答を待たず、一時レコードで即座に
+   * 実行中表示へ切り替える。API は裏で実行し、成功したら実 ID に差し替えて
+   * 再取得で整合、失敗したら開始前の状態へ戻してトーストで知らせる。
+   * ▶ ボタン・タスク行・フォーカス画面の全経路がここを通る。
+   */
+  const start = useCallback(
+    (name: string, materialId?: string | null, material?: string) => {
+      if (startPromiseRef.current) return;
+      if (getOpenRecord()) {
+        flash('計測中です。止めてから開始してください');
+        return;
+      }
+      const temp: DashRecord = {
+        id: `temp-${Date.now()}`,
+        name,
+        start: nowIsoJst(),
+        end: null,
+        memo: '',
+        materialId: materialId ?? null,
+        material: material || '',
+      };
+      setOpenRecordLocal(temp);
+      hapticSelection(); // Phase 10: 開始の触覚
+      setFreeName('');
+      setSel('');
+      const p = (async () => {
+        try {
+          const res = await recordStart(name, materialId);
+          if (res?.id && getOpenRecord()?.id === temp.id) {
+            setOpenRecordLocal({ ...temp, id: res.id });
+          }
+          flash('タイマーを開始しました');
+          load();
+        } catch {
+          if (getOpenRecord()?.id === temp.id) setOpenRecordLocal(null);
+          flash('開始に失敗しました');
+        }
+      })();
+      startPromiseRef.current = p;
+      void p.finally(() => {
+        if (startPromiseRef.current === p) startPromiseRef.current = null;
+      });
+    },
+    [flash, load]
+  );
+
+  const startTask = useCallback(
+    (item: DashTask) => {
+      start(item.title, item.materialId, item.material);
+    },
+    [start]
+  );
+
+  const startFromTimer = useCallback(() => {
+    const name = sel || freeName.trim();
+    if (!name) return;
+    const task = sel ? data?.todayTasks.find((t) => t.title === sel) : null;
+    start(name, task?.materialId, task?.material);
+  }, [data, freeName, sel, start]);
+
+  /** タイマー終了（描画優先）: 即座に記録一覧へ閉じた記録として反映する */
+  const stop = useCallback(async () => {
+    // 開始リクエストが飛んでいる間は、その完了を待ってから止める
+    if (startPromiseRef.current) {
+      try {
+        await startPromiseRef.current;
+      } catch {
+        /* start 側で処理済み */
+      }
+    }
+    const rec = getOpenRecord();
+    if (!rec) return;
+    const closed: DashRecord = { ...rec, end: nowIsoJst() };
+    setOpenRecordLocal(null);
+    // Phase 10: 停止の触覚（Phase 18 で終了サウンドは廃止）
+    hapticLight();
+    setData((d) =>
+      d
+        ? {
+            ...d,
+            todayRecords: [
+              closed,
+              ...d.todayRecords.filter((r) => r.id !== rec.id),
+            ],
+          }
+        : d
+    );
+    try {
+      await recordStop(rec.id);
+      flash('記録を保存しました');
+      load();
+    } catch {
+      setOpenRecordLocal(rec);
+      setData((d) =>
+        d
+          ? {
+              ...d,
+              todayRecords: d.todayRecords.filter((r) => r.id !== closed.id),
+            }
+          : d
+      );
+      flash('終了に失敗しました');
+    }
+  }, [flash, load]);
+
+  // 記録の削除（Web 版 requestDelete と同じ: 楽観削除→即確定→トーストで復元）
+  const deleteRecord = useCallback(
+    async (record: DashRecord) => {
+      setEditRecord(null);
+      if (getOpenRecord()?.id === record.id) setOpenRecordLocal(null);
+      setData((d) =>
+        d
+          ? {
+              ...d,
+              todayRecords: d.todayRecords.filter((r) => r.id !== record.id),
+              openRecord:
+                d.openRecord && d.openRecord.id === record.id ? null : d.openRecord,
+            }
+          : d
+      );
+      try {
+        await recordDelete(record.id);
+      } catch {
+        flash('削除に失敗しました');
+        load();
+        return;
+      }
+      flash('記録を削除しました', {
+        label: '元に戻す',
+        onPress: async () => {
+          try {
+            const created = await recordStart(record.name || '');
+            if (created?.id) {
+              await recordUpdate({
+                id: created.id,
+                name: record.name || '',
+                start: record.start ? record.start.slice(0, 16) : '',
+                end: record.end ? record.end.slice(0, 16) : '',
+                memo: record.memo || '',
+              });
+            }
+          } catch {
+            flash('復元に失敗しました');
+          }
+          load();
+        },
+      });
+    },
+    [flash, load]
+  );
+
+  /** タスクの実施日移動（描画優先: 即時反映、API は裏で。失敗時は再取得で戻す） */
+  const taskMove = useCallback(
+    (task: DashTask, date: string) => {
+      setEditTask(null);
+      setData((d) => {
+        if (!d) return d;
+        const upd = (t: DashTask) =>
+          t.id === task.id ? { ...t, date } : t;
+        return {
+          ...d,
+          todayTasks: d.todayTasks
+            .map(upd)
+            .filter((t) => t.id !== task.id || date <= d.today),
+          kadai: d.kadai.map(upd),
+        };
+      });
+      flash(`${date} に移しました`);
+      (async () => {
+        try {
+          await taskSetDate(task.id, date);
+          load();
+        } catch {
+          flash('移動に失敗しました');
+          load();
+        }
+      })();
+    },
+    [flash, load]
+  );
+
+  /** タスクの削除（描画優先） */
+  const taskDeleteReq = useCallback(
+    (task: DashTask) => {
+      setEditTask(null);
+      setData((d) =>
+        d
+          ? {
+              ...d,
+              todayTasks: d.todayTasks.filter((t) => t.id !== task.id),
+              kadai: d.kadai.filter((t) => t.id !== task.id),
+            }
+          : d
+      );
+      flash('削除しました');
+      (async () => {
+        try {
+          await taskDelete(task.id);
+          load();
+        } catch {
+          flash('削除に失敗しました');
+          load();
+        }
+      })();
+    },
+    [flash, load]
+  );
+
+  /** 記録の編集保存（描画優先: 開始/終了は ISO 化して即時反映） */
+  const recordSave = useCallback(
+    (record: DashRecord, v: RecordSaveValues) => {
+      setEditRecord(null);
+      const conv = (s: string) => (s ? toIsoLocal(s) : null);
+      const updated: DashRecord = {
+        ...record,
+        name: v.name,
+        start: conv(v.start),
+        end: conv(v.end),
+        memo: v.memo,
+      };
+      setData((d) =>
+        d
+          ? {
+              ...d,
+              todayRecords: d.todayRecords.map((r) =>
+                r.id === record.id ? updated : r
+              ),
+            }
+          : d
+      );
+      const cur = getOpenRecord();
+      if (cur && cur.id === record.id) {
+        setOpenRecordLocal(updated.end ? null : updated);
+      }
+      flash('記録を保存しました');
+      (async () => {
+        try {
+          await recordUpdate({
+            id: record.id,
+            name: v.name,
+            start: v.start,
+            end: v.end,
+            memo: v.memo,
+          });
+          load();
+        } catch {
+          flash('保存に失敗しました');
+          load();
+        }
+      })();
+    },
+    [flash, load]
+  );
+
+  const { overdue, todays } = useMemo(() => {
+    if (!data) return { overdue: [] as DashTask[], todays: [] as DashTask[] };
+    const ov = data.todayTasks.filter(
+      (t) => !t.done && t.date && t.date.slice(0, 10) < data.today
+    );
+    const td = data.todayTasks.filter(
+      (t) => !(!t.done && t.date && t.date.slice(0, 10) < data.today)
+    );
+    return { overdue: ov, todays: td };
+  }, [data]);
+
+  const doneN = todays.filter((t) => t.done).length;
+  const progress = todays.length ? doneN / todays.length : 0;
+
+  // タイマーの選択肢（Web の taskOptionsWithMaterial と同じ規則）
+  const taskOptions = useMemo(() => {
+    if (!data) return [] as { v: string; label: string }[];
+    const matOf: Record<string, string> = {};
+    for (const t of data.todayTasks) {
+      if (!(t.title in matOf)) matOf[t.title] = t.material || t.parent || '';
+    }
+    return data.taskOptions.map((title) => {
+      const m = matOf[title];
+      return {
+        v: title,
+        label: m && !title.startsWith(m) ? `${m} | ${title}` : title,
+      };
+    });
+  }, [data]);
+  const selLabel = taskOptions.find((o) => o.v === sel)?.label || '';
+
+  if (!data) {
+    return (
+      <View style={[common.screen, styles.center]}>
+        {err ? (
+          <>
+            <Text style={styles.errText}>{err}</Text>
+            <Btn label="再読み込み" onPress={load} style={{ paddingHorizontal: 28 }} />
+          </>
+        ) : (
+          <ActivityIndicator color={C.blue} size="large" />
+        )}
+      </View>
+    );
+  }
+
+  const recTotal = data.todayRecords.reduce((a, r) => {
+    if (!r.start || !r.end) return a;
+    return a + Math.max(0, Math.round((Date.parse(r.end) - Date.parse(r.start)) / 60000));
+  }, 0);
+
+  // Phase 9: 計測中セッションを「今日の記録」リストにも即時表示する。
+  // タイマーカードと同じ単一ストア（timerStore）を見て、先頭にライブ行として
+  // 合流させる（従来はタイマーカードにしか出ず、リストは停止後にしか
+  // 更新されなかった）。サーバー取得済みの一覧に同じ id があれば重複させない。
+  const displayRecords = (() => {
+    if (!open || !open.start) return data.todayRecords;
+    if (open.start.slice(0, 10) !== data.today) return data.todayRecords;
+    if (data.todayRecords.some((r) => r.id === open.id)) return data.todayRecords;
+    return [open, ...data.todayRecords];
+  })();
+
+  return (
+    <View style={common.screen}>
+      <ScrollView
+        contentContainerStyle={{
+          paddingBottom: bottomClearance,
+          paddingTop: insets.top,
+        }}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+        }
+      >
+        {/* ヘッダー（Web の .head）。≥820px では Web と同じく
+            コンテンツ枠いっぱいに広げる（縮小中央寄せはスマホ幅だけ） */}
+        <View
+          style={[styles.header, winW >= 820 && { alignSelf: 'stretch' }]}
+        >
+          <Text style={styles.dateText}>{fmtDateJa(data.today)}の勉強</Text>
+          {data.weekMinutes != null && (
+            <View style={styles.streak}>
+              <StreakClockIcon />
+              <Text style={styles.streakText}>
+                今週の学習時間{' '}
+                <Text style={styles.streakBold}>
+                  {fmtDurMin(data.weekMinutes) || '0分'}
+                </Text>
+              </Text>
+            </View>
+          )}
+          {todays.length > 0 && (
+            <View style={styles.pbarWrap}>
+              <ProgressBar ratio={progress} />
+              <Text style={styles.pbarPct}>{Math.round(progress * 100)}%</Text>
+            </View>
+          )}
+        </View>
+
+        {/* タイマー */}
+        <View style={[common.card, { marginTop: 0 }]}>
+          <GlassFill radius={26} />
+          <View style={common.cardHead}>
+            <Text style={common.cardTitle}>学習タイマー</Text>
+            <Pressable
+              style={styles.focusBtn}
+              onPress={() => setFocusOpen(true)}
+              hitSlop={6}
+              accessibilityLabel="フォーカスモード"
+            >
+              <FocusIcon />
+            </Pressable>
+          </View>
+          {open ? (
+            <View>
+              <View style={styles.tnameRow}>
+                <LiveDot size={8} />
+                <Text style={styles.tname} numberOfLines={1}>
+                  {(() => {
+                    const p = recordLabelParts(open);
+                    return p.pre ? `${p.pre} | ${p.title}` : p.title;
+                  })()}
+                </Text>
+                <Text style={styles.tstart}>{fmtTime(open.start)} 開始</Text>
+              </View>
+              {open.start ? <Elapsed startIso={open.start} /> : null}
+              <Btn
+                label="終了する"
+                variant="ghost"
+                onPress={stop}
+                style={{ marginTop: 14 }}
+              />
+            </View>
+          ) : (
+            <View>
+              <View style={{ marginTop: 4 }}>
+                <PickerField
+                  value={selLabel}
+                  options={['未選択', ...taskOptions.map((o) => o.label)]}
+                  onChange={(label) => {
+                    const found = taskOptions.find((o) => o.label === label);
+                    setSel(found ? found.v : '');
+                  }}
+                />
+              </View>
+              <Input
+                style={{ marginTop: 12 }}
+                value={freeName}
+                onChangeText={setFreeName}
+                placeholder="やったことを自由入力（未選択のとき）"
+              />
+              <Btn
+                label="はじめる"
+                variant="blue"
+                onPress={startFromTimer}
+                style={[styles.startBtn, { marginTop: 12 }]}
+              />
+            </View>
+          )}
+        </View>
+
+        {/* 遅れているタスク */}
+        {overdue.length > 0 && (
+          <View style={common.card}>
+            <GlassFill radius={26} />
+            <View style={common.cardHead}>
+              <Text style={common.cardTitle}>
+                遅れているタスク（{overdue.length}件）
+              </Text>
+            </View>
+            {overdue.map((t) => (
+              <TaskRow
+                key={t.id}
+                task={t}
+                meta={overdueMetaParts(t, data.today)}
+                onToggle={toggle}
+                onStart={startTask}
+                onEdit={setEditTask}
+              />
+            ))}
+          </View>
+        )}
+
+        {/* 今日のタスク */}
+        <View style={common.card}>
+          <GlassFill radius={26} />
+          <View style={common.cardHead}>
+            <Text style={common.cardTitle}>今日のタスク</Text>
+            <Text style={common.cardTotal}>
+              {doneN} / {todays.length}件
+            </Text>
+          </View>
+          {todays.length === 0 ? (
+            <Text style={common.empty}>今日のタスクはありません</Text>
+          ) : (
+            todays.map((t) => (
+              <TaskRow
+                key={t.id}
+                task={t}
+                meta={taskMetaParts(t)}
+                onToggle={toggle}
+                onStart={startTask}
+                onEdit={setEditTask}
+              />
+            ))
+          )}
+        </View>
+
+        {/* 今日の記録 */}
+        <View style={common.card}>
+          <GlassFill radius={26} />
+          <View style={common.cardHead}>
+            <Text style={common.cardTitle}>今日の記録</Text>
+            {data.todayRecords.length > 0 && (
+              <Text style={common.cardTotal}>合計 {fmtDurMin(recTotal)}</Text>
+            )}
+          </View>
+          {displayRecords.length === 0 ? (
+            <Text style={common.empty}>今日の記録はまだありません</Text>
+          ) : (
+            displayRecords.map((r) => (
+              <RecordRow key={r.id} record={r} onEdit={setEditRecord} />
+            ))
+          )}
+        </View>
+      </ScrollView>
+
+      <TaskEditPopup
+        task={editTask}
+        today={data.today}
+        onClose={() => setEditTask(null)}
+        onDone={(m) => {
+          setEditTask(null);
+          flash(m);
+          load();
+        }}
+        onRequestMove={taskMove}
+        onRequestDelete={taskDeleteReq}
+      />
+      <RecordEditPopup
+        record={editRecord}
+        onClose={() => setEditRecord(null)}
+        onDone={(m) => {
+          setEditRecord(null);
+          flash(m);
+          load();
+        }}
+        onDelete={deleteRecord}
+        onRequestSave={recordSave}
+      />
+
+      <FocusScreen
+        visible={focusOpen}
+        data={{ ...data, openRecord: open }}
+        onExit={() => setFocusOpen(false)}
+        onToggle={toggle}
+        onStart={start}
+        onStartTask={startTask}
+        onStop={stop}
+        onEditTask={setEditTask}
+      />
+
+      <Flash toast={toast} />
+    </View>
+  );
+}
+
+function RecordRow({
+  record,
+  onEdit,
+}: {
+  record: DashRecord;
+  onEdit: (r: DashRecord) => void;
+}) {
+  const mins =
+    record.start && record.end
+      ? Math.max(0, Math.round((Date.parse(record.end) - Date.parse(record.start)) / 60000))
+      : null;
+  const isOpen = !!record.start && !record.end;
+  const { pre, title } = recordLabelParts(record);
+  const time =
+    fmtTime(record.start) + (record.end ? ` – ${fmtTime(record.end)}` : ' –');
+  return (
+    <Pressable style={styles.recRow} onPress={() => onEdit(record)}>
+      <View style={styles.recTop}>
+        <Text style={styles.recName}>
+          {pre ? (
+            <>
+              <Text style={styles.tmat}>{pre}</Text>
+              <Text style={styles.tsep}> | </Text>
+              {title}
+            </>
+          ) : (
+            title
+          )}
+        </Text>
+        {isOpen ? (
+          <View style={{ alignItems: 'flex-end', gap: 3 }}>
+            <View style={styles.badgeLive}>
+              <LiveDot size={6} />
+              <Text style={styles.badgeLiveText}>計測中</Text>
+            </View>
+            {/* ライブ行: 経過時間がその場で進む */}
+            {record.start ? (
+              <Elapsed startIso={record.start} fontSize={13} />
+            ) : null}
+          </View>
+        ) : (
+          <Text style={styles.recDur}>{fmtDurMin(mins)}</Text>
+        )}
+      </View>
+      <Text style={styles.recMeta}>{time}</Text>
+      {record.memo ? <Text style={styles.recMemo}>{record.memo}</Text> : null}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  center: { alignItems: 'center', justifyContent: 'center', gap: 14 },
+  errText: { fontFamily: FONT, color: C.red, fontSize: 14 },
+  // .head: padding 24px 14px 30px。
+  // Web では .head が margin:0 auto の flex 子のため、スマホ幅では中身幅に
+  // 縮んで中央寄せになる（実測: 390px で幅 295px・x=48）。それを再現する。
+  // ≥820px ではグリッド列いっぱいに広がるので alignSelf:'stretch' で上書き。
+  header: {
+    paddingHorizontal: 14,
+    paddingTop: 24,
+    paddingBottom: 30,
+    alignSelf: 'center',
+    maxWidth: '100%',
+  },
+  dateText: {
+    fontFamily: FONT,
+    fontSize: 27,
+    fontWeight: '500',
+    color: C.ink,
+    letterSpacing: 0.54,
+    lineHeight: 36,
+  },
+  streak: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 10,
+  },
+  streakText: { fontFamily: FONT, fontSize: 13, color: C.slate },
+  streakBold: {
+    fontFamily: FONT,
+    fontSize: 15,
+    fontWeight: '700',
+    color: C.ink,
+    fontVariant: ['tabular-nums'],
+  },
+  pbarWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 18,
+  },
+  pbarTrack: {
+    flex: 1,
+    height: 6,
+    borderRadius: 999,
+    backgroundColor: 'rgba(20,24,32,0.10)',
+    overflow: 'hidden',
+  },
+  pbarFill: {
+    height: '100%',
+    width: '100%',
+    borderRadius: 999,
+    backgroundColor: C.blue,
+    transformOrigin: 'left center',
+  },
+  pbarPct: {
+    fontFamily: FONT,
+    fontSize: 12,
+    color: C.slate,
+    fontVariant: ['tabular-nums'],
+  },
+  // タイマー
+  tnameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
+  tname: {
+    fontFamily: FONT,
+    fontSize: 16.5,
+    fontWeight: '500',
+    color: C.ink,
+    flex: 1,
+  },
+  tstart: {
+    fontFamily: FONT,
+    fontSize: 12.5,
+    color: C.slate,
+    fontVariant: ['tabular-nums'],
+  },
+  elapsed: {
+    fontFamily: FONT,
+    fontSize: 54,
+    fontWeight: '500',
+    color: C.ink,
+    letterSpacing: 0.54,
+    lineHeight: 65,
+    fontVariant: ['tabular-nums'],
+    marginTop: 2,
+  },
+  startBtn: { minHeight: 48 },
+  // Web の .icon-btn（36px 円・hair 枠・白 .55 地）: フォーカス画面への入口
+  focusBtn: {
+    marginLeft: 'auto',
+    alignSelf: 'center',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: C.hair,
+    backgroundColor: 'rgba(255,255,255,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // 記録の行（.rec-row）
+  recRow: { paddingVertical: 16, paddingHorizontal: 2, borderRadius: 8 },
+  recTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  recName: {
+    fontFamily: FONT,
+    fontSize: 14.5,
+    fontWeight: '500',
+    color: C.ink,
+    flex: 1,
+    lineHeight: 22,
+  },
+  tmat: { color: C.slate, fontWeight: '600' },
+  tsep: { color: 'rgba(90,100,117,0.5)', fontWeight: '400' },
+  recDur: {
+    fontFamily: FONT,
+    fontSize: 15,
+    fontWeight: '500',
+    color: C.ink,
+    fontVariant: ['tabular-nums'],
+  },
+  badgeLive: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: C.charcoal,
+    paddingVertical: 3,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+  },
+  badgeLiveText: {
+    fontFamily: FONT,
+    color: '#fff',
+    fontSize: 11.5,
+    fontWeight: '500',
+    letterSpacing: 0.69,
+  },
+  recMeta: {
+    fontFamily: FONT,
+    fontSize: 12.5,
+    color: C.slate,
+    marginTop: 2,
+    fontVariant: ['tabular-nums'],
+  },
+  recMemo: {
+    fontFamily: FONT,
+    fontSize: 12.5,
+    color: C.ink,
+    marginTop: 3,
+    lineHeight: 21,
+  },
+});
