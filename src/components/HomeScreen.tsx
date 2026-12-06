@@ -21,15 +21,9 @@ import {
   DashRecord,
   DashTask,
   fetchData,
-  recordDelete,
   recordLabelParts,
-  recordStart,
-  recordStop,
-  recordUpdate,
-  taskDelete,
-  taskSetDate,
-  toggleTask,
 } from '../lib/api';
+import { runMutation } from '../lib/offlineQueue';
 import { PILL_SPRING } from '../lib/anim';
 import { useAuth } from '../lib/AuthContext';
 import {
@@ -49,12 +43,18 @@ import {
   useOpenRecord,
 } from '../lib/timerStore';
 import { hapticLight, hapticSelection, hapticSuccess } from '../lib/haptics';
+import { requestResync, useResyncHandler } from '../lib/resync';
 import { C, FONT, common } from '../lib/theme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
 import { GlassFill } from './GlassFill';
+import {
+  WebPullRefreshIndicator,
+  useWebPullToRefresh,
+} from './PullToRefresh';
 import { RecordEditPopup, RecordSaveValues, TaskEditPopup } from './EditPopups';
 import { Input, PickerField } from './fields';
+import { SubjectChips } from './SubjectChips';
 import FocusScreen from './FocusScreen';
 import {
   Btn,
@@ -154,6 +154,8 @@ export default function HomeScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [sel, setSel] = useState('');
   const [freeName, setFreeName] = useState('');
+  // Phase 33: フリー開始で選ぶ科目（タスク開始では使わない）
+  const [freeSubject, setFreeSubject] = useState('');
   const [toast, flash] = useFlash();
   const [editRecord, setEditRecord] = useState<DashRecord | null>(null);
   const [editTask, setEditTask] = useState<DashTask | null>(null);
@@ -163,20 +165,39 @@ export default function HomeScreen() {
   const open = useOpenRecord();
   const startPromiseRef = React.useRef<Promise<void> | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     try {
       const d = await fetchData();
       setData(d);
       syncOpenRecord(d.openRecord);
       setErr('');
+      return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         await signOut();
-        return;
+        return false;
       }
       setErr('読み込みに失敗しました');
+      return false;
     }
   }, [signOut]);
+
+  // Phase 42: 引っ張り再同期と設定の「すべて再同期」の受け口
+  useResyncHandler(
+    'home',
+    useCallback(
+      async (payload) => {
+        if (payload.data) {
+          setData(payload.data);
+          syncOpenRecord(payload.data.openRecord);
+          setErr('');
+          return;
+        }
+        if (!(await load())) throw new Error('ホームの再同期に失敗しました');
+      },
+      [load]
+    )
+  );
 
   useEffect(() => {
     // 初回データ取得（以降は pull-to-refresh / 操作後の再取得）
@@ -209,9 +230,15 @@ export default function HomeScreen() {
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await load();
-    setRefreshing(false);
-  }, [load]);
+    try {
+      await requestResync('home');
+    } catch {
+      flash('再同期に失敗しました');
+    } finally {
+      setRefreshing(false);
+    }
+  }, [flash]);
+  const webPull = useWebPullToRefresh(onRefresh, refreshing);
 
   const toggle = useCallback(
     async (item: DashTask) => {
@@ -230,12 +257,25 @@ export default function HomeScreen() {
           : d
       );
       try {
-        await toggleTask(item.id, next);
+        // Phase 44: オフラインキュー経由（未送信なら楽観表示を維持）
+        const r = await runMutation(
+          'toggle',
+          { id: item.id, done: next },
+          next ? 'タスク完了' : 'タスクを未完了に戻す'
+        );
+        if (r.status === 'queued') {
+          flash('オフラインのため、接続が戻ったら送信します');
+          return;
+        }
         if (next) {
           flash('完了しました', {
             label: '元に戻す',
             onPress: async () => {
-              await toggleTask(item.id, false).catch(() => {});
+              await runMutation(
+                'toggle',
+                { id: item.id, done: false },
+                'タスクを未完了に戻す'
+              ).catch(() => {});
               load();
             },
           });
@@ -255,7 +295,7 @@ export default function HomeScreen() {
    * ▶ ボタン・タスク行・フォーカス画面の全経路がここを通る。
    */
   const start = useCallback(
-    (name: string, materialId?: string | null, material?: string) => {
+    (name: string, materialId?: string | null, material?: string, subject?: string) => {
       if (startPromiseRef.current) return;
       if (getOpenRecord()) {
         flash('計測中です。止めてから開始してください');
@@ -269,16 +309,35 @@ export default function HomeScreen() {
         memo: '',
         materialId: materialId ?? null,
         material: material || '',
+        subject: subject || '',
       };
       setOpenRecordLocal(temp);
       hapticSelection(); // Phase 10: 開始の触覚
       setFreeName('');
       setSel('');
+      setFreeSubject('');
       const p = (async () => {
         try {
-          const res = await recordStart(name, materialId);
-          if (res?.id && getOpenRecord()?.id === temp.id) {
-            setOpenRecordLocal({ ...temp, id: res.id });
+          // Phase 44: キュー経由。未送信の間は一時レコードのまま計測を続け、
+          // 送信時に実開始時刻へ直される
+          const r = await runMutation<{ id: string }>(
+            'recordStart',
+            {
+              name,
+              materialId: materialId ?? null,
+              subject: subject || '',
+              tempId: temp.id,
+              startedAt: temp.start as string,
+              material: material || '',
+            },
+            'タイマー開始'
+          );
+          if (r.status === 'queued') {
+            flash('オフラインのため、接続が戻ったら送信します');
+            return;
+          }
+          if (r.value?.id && getOpenRecord()?.id === temp.id) {
+            setOpenRecordLocal({ ...temp, id: r.value.id });
           }
           flash('タイマーを開始しました');
           load();
@@ -306,8 +365,9 @@ export default function HomeScreen() {
     const name = sel || freeName.trim();
     if (!name) return;
     const task = sel ? data?.todayTasks.find((t) => t.title === sel) : null;
-    start(name, task?.materialId, task?.material);
-  }, [data, freeName, sel, start]);
+    // Phase 33: 科目チップはフリー開始のときだけ付ける（タスク開始は教材から継承）
+    start(name, task?.materialId, task?.material, task ? undefined : freeSubject || undefined);
+  }, [data, freeName, freeSubject, sel, start]);
 
   /** タイマー終了（描画優先）: 即座に記録一覧へ閉じた記録として反映する */
   const stop = useCallback(async () => {
@@ -337,7 +397,15 @@ export default function HomeScreen() {
         : d
     );
     try {
-      await recordStop(rec.id);
+      const r = await runMutation(
+        'recordStop',
+        { id: rec.id, stoppedAt: closed.end as string },
+        'タイマー終了'
+      );
+      if (r.status === 'queued') {
+        flash('オフラインのため、接続が戻ったら送信します');
+        return;
+      }
       flash('記録を保存しました');
       load();
     } catch {
@@ -370,7 +438,7 @@ export default function HomeScreen() {
           : d
       );
       try {
-        await recordDelete(record.id);
+        await runMutation('recordDelete', { id: record.id }, '記録の削除');
       } catch {
         flash('削除に失敗しました');
         load();
@@ -380,16 +448,31 @@ export default function HomeScreen() {
         label: '元に戻す',
         onPress: async () => {
           try {
-            const created = await recordStart(record.name || '');
-            if (created?.id) {
-              await recordUpdate({
-                id: created.id,
+            const tempId = `temp-${Date.now()}`;
+            await runMutation(
+              'recordStart',
+              {
+                name: record.name || '',
+                materialId: null,
+                subject: record.subject || '',
+                tempId,
+                startedAt: record.start || nowIsoJst(),
+                material: '',
+              },
+              '記録の復元'
+            );
+            await runMutation(
+              'recordUpdate',
+              {
+                id: tempId,
                 name: record.name || '',
                 start: record.start ? record.start.slice(0, 16) : '',
                 end: record.end ? record.end.slice(0, 16) : '',
                 memo: record.memo || '',
-              });
-            }
+                subject: record.subject || undefined,
+              },
+              '記録の復元'
+            );
           } catch {
             flash('復元に失敗しました');
           }
@@ -419,7 +502,15 @@ export default function HomeScreen() {
       flash(`${date} に移しました`);
       (async () => {
         try {
-          await taskSetDate(task.id, date);
+          const r = await runMutation(
+            'taskSetDate',
+            { id: task.id, date },
+            'タスクの日付変更'
+          );
+          if (r.status === 'queued') {
+            flash('オフラインのため、接続が戻ったら送信します');
+            return;
+          }
           load();
         } catch {
           flash('移動に失敗しました');
@@ -446,7 +537,15 @@ export default function HomeScreen() {
       flash('削除しました');
       (async () => {
         try {
-          await taskDelete(task.id);
+          const r = await runMutation(
+            'taskDelete',
+            { id: task.id },
+            'タスクの削除'
+          );
+          if (r.status === 'queued') {
+            flash('オフラインのため、接続が戻ったら送信します');
+            return;
+          }
           load();
         } catch {
           flash('削除に失敗しました');
@@ -468,6 +567,7 @@ export default function HomeScreen() {
         start: conv(v.start),
         end: conv(v.end),
         memo: v.memo,
+        subject: v.subject,
       };
       setData((d) =>
         d
@@ -486,13 +586,22 @@ export default function HomeScreen() {
       flash('記録を保存しました');
       (async () => {
         try {
-          await recordUpdate({
-            id: record.id,
-            name: v.name,
-            start: v.start,
-            end: v.end,
-            memo: v.memo,
-          });
+          const r = await runMutation(
+            'recordUpdate',
+            {
+              id: record.id,
+              name: v.name,
+              start: v.start,
+              end: v.end,
+              memo: v.memo,
+              subject: v.subject,
+            },
+            '記録の編集'
+          );
+          if (r.status === 'queued') {
+            flash('オフラインのため、接続が戻ったら送信します');
+            return;
+          }
           load();
         } catch {
           flash('保存に失敗しました');
@@ -573,8 +682,15 @@ export default function HomeScreen() {
           paddingTop: insets.top,
         }}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={C.blue}
+            title="再同期中"
+            titleColor={C.slate}
+          />
         }
+        {...webPull.touchHandlers}
       >
         {/* ヘッダー（Web の .head）。≥820px では Web と同じく
             コンテンツ枠いっぱいに広げる（縮小中央寄せはスマホ幅だけ） */}
@@ -651,8 +767,16 @@ export default function HomeScreen() {
                 style={{ marginTop: 12 }}
                 value={freeName}
                 onChangeText={setFreeName}
-                placeholder="やったことを自由入力（未選択のとき）"
+                placeholder="内容を自由入力"
               />
+              {!sel && (
+                <View style={{ marginTop: 12 }}>
+                  <Text style={styles.subjLabel}>科目（任意）</Text>
+                  <View style={{ marginTop: 6 }}>
+                    <SubjectChips value={freeSubject} onChange={setFreeSubject} />
+                  </View>
+                </View>
+              )}
               <Btn
                 label="はじめる"
                 variant="blue"
@@ -728,6 +852,11 @@ export default function HomeScreen() {
           )}
         </View>
       </ScrollView>
+      <WebPullRefreshIndicator
+        refreshing={refreshing}
+        pullDistance={webPull.pullDistance}
+        top={insets.top}
+      />
 
       <TaskEditPopup
         task={editTask}
@@ -912,6 +1041,14 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   startBtn: { minHeight: 48 },
+  // Phase 33: フリー開始の科目チップ上の小ラベル
+  subjLabel: {
+    fontFamily: FONT,
+    fontSize: 12,
+    fontWeight: '500',
+    color: C.slate,
+    letterSpacing: 0.48,
+  },
   // Web の .icon-btn（36px 円・hair 枠・白 .55 地）: フォーカス画面への入口
   focusBtn: {
     marginLeft: 'auto',

@@ -24,14 +24,15 @@ import Animated, {
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import {
   buildMovePayload,
   CalEvent,
   CalResponse,
-  updateEvent,
 } from '../lib/api';
+import { calUpdate } from '../lib/calendarApi';
 import {
   ensureCalWeek,
   getCalData,
@@ -45,28 +46,37 @@ import {
   WEEK,
   addDays,
   daysBetween,
+  fmtDateJa,
   fmtDateMd,
   fmtTime,
   isoFromMinutesAbs,
   minutesOf,
   mondayOf,
   nowMinutesJst,
+  pad,
   parseYmd,
   todayJst,
 } from '../lib/date';
-import { GLIDE_EASING, GLIDE_MS } from '../lib/anim';
+import { GLIDE_EASING, GLIDE_MS, SHEET_SPRING } from '../lib/anim';
 import { isLifeBlock } from '../lib/lifeBlocks';
-import { useHiddenCalendars } from '../lib/prefs';
+import {
+  effectiveHiddenNames,
+  useHiddenCalendars,
+  useShownCalendars,
+} from '../lib/prefs';
 import { hapticSelection } from '../lib/haptics';
-import { C, FONT } from '../lib/theme';
+import { C, FONT, glassBlur, glassShadow } from '../lib/theme';
 import { applyLocal, useEventMutations } from '../lib/useEventMutations';
 import type { EventSaveRequest } from '../lib/useEventMutations';
 import { EventAddPopup, EventEditPopup } from './EventEditor';
+import { GlassFill } from './GlassFill';
 import {
   Btn,
   ChevronLeftIcon,
   ChevronRightIcon,
   Flash,
+  PlusIcon,
+  XIcon,
   useFlash,
 } from './ui';
 
@@ -103,21 +113,36 @@ export interface LayoutItem {
   ev: CalEvent;
   /** 開始分（0時起点） */
   s: number;
-  /** 実効終了分。日跨ぎ予定は Web と同じく max(開始+30, 終了時刻の分) で頭打ち */
-  e: number;
+  /**
+   * 実際の終了分（+30分クランプなし）。クラスタ境界・レーン割り当て・
+   * 描画高さはすべてこちら基準。
+   * Phase 28: クランプ後の終了でレーン判定すると、短い予定（例
+   * 18:00–18:20）の直後に始まる予定が「重なっている」と誤判定され、
+   * 長い予定が端のレーンに押し込まれて細切れに描かれていた（実機報告）。
+   * Phase 28b: 描画高さも eReal 基準に統一し、+30分クランプは廃止した。
+   * クランプで箱を伸ばすと短い予定が下の予定へ視覚的に重なってしまう
+   * ため、短い予定は箱を実高さのままにし、中身（時刻行の省略など）で
+   * 調整する。
+   */
+  eReal: number;
   lane: number;
   lanes: number;
 }
 
 /**
  * 1日分のレイアウト（分ベース）。
- * 同日予定は従来どおり s = 開始分、e = max(終了分, s+30)。
+ * 同日予定は s = 開始分、eReal = 実際の終了分（Phase 28b でクランプ廃止）。
  * Phase 9（項目10）: 日跨ぎ予定は列の日ごとに区間を切り取る —
  * 開始日は s〜24:00、終了日は 0:00〜終了分、中日は全日。
  * （Phase 6 で入れた Web 式の「開始+30分クランプ」は、23:00〜翌1:00 の
  * ような予定を開始日に 30 分しか描かず、実データでは占有時間が大きく
  * 欠けていたため、列ごとの実区間表示に改めた。Web 版との意図的な差分。）
  * クラスタ境界は it.s >= clusterEnd（分ベース）で判定する。
+ * Phase 28: クラスタ境界・レーン割り当ては eReal（実際の終了分）で
+ * 判定する。
+ * Phase 28b: 描画高さも eReal からそのまま計算する（drawH）。かつての
+ * +30 分クランプは、短い予定の箱が下の予定へはみ出す視覚的な重なりの
+ * 原因だったため廃止した。
  */
 function layoutDay(evs: CalEvent[], ymd: string): LayoutItem[] {
   const items = evs
@@ -126,10 +151,10 @@ function layoutDay(evs: CalEvent[], ymd: string): LayoutItem[] {
       const ed = ev.end.slice(0, 10);
       const s = ymd === sd ? minutesOf(ev.start) : 0;
       const eRaw = ymd === ed ? minutesOf(ev.end) : DAY_MIN;
-      const e = Math.min(DAY_MIN, Math.max(eRaw, s + 30));
-      return { ev, s, e, lane: 0, lanes: 1 };
+      const eReal = Math.min(DAY_MIN, Math.max(eRaw, s + 1));
+      return { ev, s, eReal, lane: 0, lanes: 1 };
     })
-    .sort((a, b) => a.s - b.s || a.e - b.e);
+    .sort((a, b) => a.s - b.s || a.eReal - b.eReal);
   const out: LayoutItem[] = [];
   let cluster: LayoutItem[] = [];
   let clusterEnd = -1;
@@ -138,10 +163,10 @@ function layoutDay(evs: CalEvent[], ymd: string): LayoutItem[] {
     for (const it of cluster) {
       let li = laneEnds.findIndex((end) => end <= it.s);
       if (li < 0) {
-        laneEnds.push(it.e);
+        laneEnds.push(it.eReal);
         li = laneEnds.length - 1;
       } else {
-        laneEnds[li] = it.e;
+        laneEnds[li] = it.eReal;
       }
       it.lane = li;
     }
@@ -152,10 +177,21 @@ function layoutDay(evs: CalEvent[], ymd: string): LayoutItem[] {
   for (const it of items) {
     if (cluster.length && it.s >= clusterEnd) flush();
     cluster.push(it);
-    clusterEnd = Math.max(clusterEnd, it.e);
+    clusterEnd = Math.max(clusterEnd, it.eReal);
   }
   if (cluster.length) flush();
   return out;
+}
+
+/**
+ * Phase 28b: 描画上の高さ(px)。実区間そのまま — top の +3 と合わせて
+ * 箱の下端は実終了の 3px 上に来るため、直後に始まる予定とは常に 6px の
+ * 隙間で突き合う（木曜の部活→移動など従来の突き合いと同じ寸法）。
+ * 下限 2px は 5 分未満の区間で高さが 0 以下になるのを防ぐだけのもので、
+ * 実データの予定（最短でも 10 分台）では発動しない。
+ */
+function drawH(it: LayoutItem): number {
+  return Math.max(2, (Math.min(it.eReal, DAY_MIN) - it.s) * PXMIN - 6);
 }
 
 type DropTarget = { day: string; ns: number; ne: number } | null;
@@ -179,6 +215,22 @@ export default function TimetableScreen({
   const [monday, setMonday] = useState(
     () => initialMonday ?? mondayOf(todayJst())
   );
+  // Phase 35: 週/月 切替。月表示は時間割の月ビュー（セルには生活ブロックを
+  // 出さず、日タップで下からその日の全予定リストが出る）。monthAnchor は
+  // 月モードに入るたびに表示週から決め、月移動でのみ変わる。
+  const [viewMode, setViewMode] = useState<'week' | 'month'>('week');
+  const [monthAnchor, setMonthAnchor] = useState<string | null>(null);
+  // Phase 35: 日リスト（ボトムシート）で開いている日
+  const [sheetDay, setSheetDay] = useState<string | null>(null);
+  // Phase 35c: 月表示の横スワイプ用。monthTx = グリッドの横移動量（指追随と
+  // 退場/入場アニメーション共用）、monthWSV = グリッド実幅（ワークレット
+  // から読むため SharedValue にも持つ。JS 側は monthWRef を読む）。
+  const monthTx = useSharedValue(0);
+  const monthWSV = useSharedValue(0);
+  const monthWRef = useRef(0);
+  // スワイプ直後の時刻（セル Pressable が離し際にも発火する環境で、
+  // スワイプを日タップと誤認しないためのガード。scrollGuard と同型）
+  const monthSwipeAtRef = useRef(0);
   // Phase 11: 予定データは共有ストア（永続キャッシュ + 裏更新）から読む。
   // 開いた瞬間にキャッシュで描き、取得は裏で行う（ネットワーク待ちにしない）。
   const store = useCalStore();
@@ -246,6 +298,37 @@ export default function TimetableScreen({
   );
 
   const sunday = addDays(monday, 6);
+
+  // Phase 35: 月表示の対象月（グリッドは月曜始まり・常時6週=42日）。
+  // 月モードへは switchToMonth が必ず monthAnchor を入れてから入るため、
+  // ここでのフォールバックは月曜の月で足りる。
+  const effMonth = monthAnchor ?? monday.slice(0, 7);
+  const gridMonday = useMemo(() => mondayOf(`${effMonth}-01`), [effMonth]);
+  const monthDays = useMemo(
+    () => Array.from({ length: 42 }, (_, i) => addDays(gridMonday, i)),
+    [gridMonday]
+  );
+  const monthLoaded = [0, 7, 14, 21, 28, 35].every((o) =>
+    store.loadedWeeks.includes(addDays(gridMonday, o))
+  );
+
+  // 月グリッドの6週ぶんのデータを用意する（ensureCalWeek は前後週込みの
+  // 3週間取得なので、2回の呼び出しで42日を覆える）
+  useEffect(() => {
+    if (viewMode !== 'month') return;
+    ensureCalWeek(addDays(gridMonday, 7));
+    ensureCalWeek(addDays(gridMonday, 28));
+    // Phase 35c: スワイプ先になる前後の月のグリッド開始週も先読みして
+    // おく（着地した瞬間にセルが空、という見え方を減らす。残りは月が
+    // 切り替わった時点で上の2回が追いつく）
+    const [y, m] = effMonth.split('-').map(Number);
+    const prevD = new Date(y, m - 2, 1);
+    const nextD = new Date(y, m, 1);
+    const ymOf = (d: Date) =>
+      `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+    ensureCalWeek(mondayOf(`${ymOf(prevD)}-01`));
+    ensureCalWeek(mondayOf(`${ymOf(nextD)}-01`));
+  }, [viewMode, gridMonday, effMonth]);
 
   // 週移動（項目11）: 表示週を差し替え、初期スクロールと楽観上書きをリセット
   const shiftWeek = useCallback(
@@ -336,8 +419,14 @@ export default function TimetableScreen({
     });
   }, [cal, monday, sunday, today, dayW]);
 
-  // Phase 13（項目D）: 設定で非表示にしたカレンダーの予定は時間割にも出さない
-  const hiddenCals = useHiddenCalendars();
+  // Phase 13（項目D）+ Phase 21: 実効的に非表示なカレンダーの予定は
+  // 時間割にも出さない（共有カレンダーは既定で非表示、設定の上書きが優先）
+  const hiddenOverrides = useHiddenCalendars();
+  const shownOverrides = useShownCalendars();
+  const hiddenCals = useMemo(
+    () => effectiveHiddenNames(cal?.calendars || [], hiddenOverrides, shownOverrides),
+    [cal, hiddenOverrides, shownOverrides]
+  );
   const effEvents = useMemo(() => {
     if (!cal) return [];
     return cal.events
@@ -371,7 +460,15 @@ export default function TimetableScreen({
       }
       const pendingId = registerCalPending(req, nextEvents);
       try {
-        await updateEvent(buildMovePayload(ev, ns, ne));
+        const outcome = await calUpdate(buildMovePayload(ev, ns, ne), {
+          ev,
+          localEvents: [moved],
+        });
+        if (outcome === 'queued') {
+          // Phase 44: 未送信。楽観表示と台帳を維持する
+          flash('オフラインのため、接続が戻ったら送信します');
+          return;
+        }
         flash('予定を移動しました');
         load();
         setTimeout(load, 3000);
@@ -442,6 +539,149 @@ export default function TimetableScreen({
 
   const nowMin = nowMinutesJst();
   const isThisWeek = monday <= today && today <= sunday;
+
+  // Phase 35: 月モードへの入場と月移動。入場時は表示週から初期月を決める
+  // （今日を含む週なら今日の月、そうでなければ月曜の月 — addFromButton と
+  // 同じ isThisWeek 基準）。
+  // 注意: 「今日を含むか」をここで文字列比較の三項式として直書きしたり、
+  // 派生値の式中に today.slice / 専用ヘルパー呼び出しを置くと、React
+  // Compiler がコンポーネント全体の最適化を諦め、既存の手動メモ化が
+  // 壊れて lint（preserve-manual-memoization）が全面エラーになる
+  // （Phase 35 で実測）。isThisWeek 経由の形を崩さないこと。
+  const switchToMonth = useCallback(() => {
+    setMonthAnchor(isThisWeek ? today.slice(0, 7) : monday.slice(0, 7));
+    setViewMode('month');
+  }, [isThisWeek, today, monday]);
+  const shiftMonth = useCallback(
+    (n: number) => {
+      const [y, m] = effMonth.split('-').map(Number);
+      const d = new Date(y, m - 1 + n, 1);
+      setMonthAnchor(`${d.getFullYear()}-${pad(d.getMonth() + 1)}`);
+    },
+    [effMonth]
+  );
+  const goThisMonth = useCallback(() => {
+    setMonthAnchor(today.slice(0, 7));
+  }, [today]);
+
+  // Phase 35c: 横スワイプの確定処理。退場アニメーションの完了後に JS 側で
+  // 呼ばれ、月を差し替えて新しい月を進入側（dir>0=右、dir<0=左）から
+  // 滑り込ませる。退場位置と進入位置はどちらも画面外なので、差し替えの
+  // 前後で別の月が一瞬見えることはない。
+  const monthBusySV = useSharedValue(0);
+  const commitMonthSwipe = useCallback(
+    (dir: number) => {
+      monthSwipeAtRef.current = Date.now();
+      shiftMonth(dir);
+      const w = monthWRef.current > 0 ? monthWRef.current : 360;
+      monthTx.value = dir * w;
+      monthTx.value = withTiming(
+        0,
+        { duration: 220, easing: GLIDE_EASING },
+        () => {
+          monthBusySV.value = 0;
+        }
+      );
+    },
+    [shiftMonth, monthTx, monthBusySV]
+  );
+  // スワイプが実際に動いたことを JS 側へ記録する（runOnJS 先）
+  const noteMonthSwipe = useCallback(() => {
+    monthSwipeAtRef.current = Date.now();
+  }, []);
+  // Phase 35c: 月グリッドの横スワイプ。横意図が明確なときだけ有効化し
+  // （activeOffsetX 28px / failOffsetY 14px）、タップや縦方向の動きは
+  // 奪わない。指に 1:1 追随し、離した位置・速度で確定したら退場 →
+  // commitMonthSwipe で入場、という二段スライドで「しゅっと」動かす。
+  const monthSwipe = useMemo(
+    () =>
+      Gesture.Pan()
+        .activeOffsetX([-28, 28])
+        .failOffsetY([-14, 14])
+        .onUpdate((e) => {
+          if (monthBusySV.value === 1) return;
+          monthTx.value = e.translationX;
+        })
+        .onEnd((e) => {
+          if (monthBusySV.value === 1) return;
+          if (Math.abs(e.translationX) > 28) {
+            runOnJS(noteMonthSwipe)();
+          }
+          const w = monthWSV.value > 0 ? monthWSV.value : 360;
+          if (e.translationX <= -64 || e.velocityX <= -500) {
+            monthBusySV.value = 1;
+            monthTx.value = withTiming(
+              -w,
+              { duration: 150, easing: GLIDE_EASING },
+              (fin) => {
+                if (fin) runOnJS(commitMonthSwipe)(1);
+              }
+            );
+          } else if (e.translationX >= 64 || e.velocityX >= 500) {
+            monthBusySV.value = 1;
+            monthTx.value = withTiming(
+              w,
+              { duration: 150, easing: GLIDE_EASING },
+              (fin) => {
+                if (fin) runOnJS(commitMonthSwipe)(-1);
+              }
+            );
+          } else {
+            monthTx.value = withSpring(0, SHEET_SPRING);
+          }
+        })
+        .onFinalize(() => {
+          // 確定アニメーション中以外でジェスチャが中断されたら元に戻す
+          if (monthBusySV.value === 0 && monthTx.value !== 0) {
+            monthTx.value = withSpring(0, SHEET_SPRING);
+          }
+        }),
+    [monthTx, monthWSV, monthBusySV, commitMonthSwipe, noteMonthSwipe]
+  );
+  const monthSlideStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: monthTx.value }],
+  }));
+  // Phase 35c: スワイプ直後のセルタップ誤発を弾く（noteMonthSwipe /
+  // commitMonthSwipe が時刻を刻む。しきい値は scrollGuard と同じ 300ms 級）
+  const pickMonthDay = useCallback((ymd: string) => {
+    if (Date.now() - monthSwipeAtRef.current < 300) return;
+    setSheetDay(ymd);
+  }, []);
+
+  // Phase 35: 月セルのラベル帯は生活ブロック（計画カレンダー）を出さない。
+  // 編集モード（予定 OFF）では週表示と同様に通常予定自体を出さない。
+  const monthCellEvents = useMemo(() => {
+    const map = new Map<string, CalEvent[]>();
+    for (const ymd of monthDays) {
+      map.set(
+        ymd,
+        showEvents
+          ? effEvents.filter((ev) => !isLifeBlock(ev) && evOnDay(ev, ymd))
+          : []
+      );
+    }
+    return map;
+  }, [monthDays, effEvents, showEvents]);
+
+  // Phase 35: ボトムシートの日リストは生活ブロックを含むその日の全予定
+  // （セルと違い、ここには計画の予定も出す）。並びは終日→開始時刻順。
+  const sheetEventsForDay = useCallback(
+    (ymd: string): CalEvent[] =>
+      effEvents
+        .filter((ev) => evOnDay(ev, ymd))
+        .sort((a, b) =>
+          a.allDay === b.allDay
+            ? a.start < b.start
+              ? -1
+              : a.start > b.start
+                ? 1
+                : 0
+            : a.allDay
+              ? -1
+              : 1
+        ),
+    [effEvents]
+  );
   const calendars = cal?.calendars || [];
 
   const onEditDone = useCallback(
@@ -481,6 +721,19 @@ export default function TimetableScreen({
     [scrollGuarded]
   );
 
+  // Phase 21: 週ナビ右端の「＋」ボタンから追加。日付は表示週に今日が
+  // 含まれれば今日、無ければ週の初日（月曜）。時刻は現在時刻を次の
+  // 30分枠へ切り上げ、長さは空きマスタップと同じ 60 分。深夜に枠が
+  // 日を跨ぐ場合は isoFromMinutesAbs が翌日へ繰り上げる。
+  const addFromButton = useCallback(() => {
+    const day = isThisWeek ? today : monday;
+    const startMin = Math.floor(nowMinutesJst() / 30) * 30 + 30;
+    setAddInit({
+      startDT: isoFromMinutesAbs(day, startMin),
+      endDT: isoFromMinutesAbs(day, startMin + 60),
+    });
+  }, [isThisWeek, today, monday]);
+
   return (
     <View
       style={{
@@ -505,52 +758,130 @@ export default function TimetableScreen({
         )
       ) : (
         <>
-          {/* 週移動（Phase 9 項目11: ユーザー明示指示で時間割内に追加） */}
+          {/* 週移動（Phase 9 項目11: ユーザー明示指示で時間割内に追加）
+              Phase 35: 左端に週/月 切替を追加し、月モードでは同じバーを
+              月移動（‹ › + 今月）として使う */}
           <View style={styles.weekNav}>
+            <View style={styles.segWrap}>
+              <Pressable
+                testID="tt-seg-week"
+                style={[styles.segBtn, viewMode === 'week' && styles.segBtnOn]}
+                onPress={() => setViewMode('week')}
+                accessibilityLabel="週表示"
+                hitSlop={4}
+              >
+                <Text
+                  style={[
+                    styles.segText,
+                    viewMode === 'week' && styles.segTextOn,
+                  ]}
+                >
+                  週
+                </Text>
+              </Pressable>
+              <Pressable
+                testID="tt-seg-month"
+                style={[styles.segBtn, viewMode === 'month' && styles.segBtnOn]}
+                onPress={switchToMonth}
+                accessibilityLabel="月表示"
+                hitSlop={4}
+              >
+                <Text
+                  style={[
+                    styles.segText,
+                    viewMode === 'month' && styles.segTextOn,
+                  ]}
+                >
+                  月
+                </Text>
+              </Pressable>
+            </View>
             <Pressable
               style={styles.weekNavBtn}
-              onPress={() => shiftWeek(-1)}
-              accessibilityLabel="前の週"
+              onPress={() =>
+                viewMode === 'week' ? shiftWeek(-1) : shiftMonth(-1)
+              }
+              accessibilityLabel={viewMode === 'week' ? '前の週' : '前の月'}
               hitSlop={6}
             >
               <ChevronLeftIcon size={16} />
             </Pressable>
             <Text style={styles.weekNavLabel}>
-              {fmtDateMd(monday)} – {fmtDateMd(sunday)}
+              {viewMode === 'week'
+                ? `${fmtDateMd(monday)} – ${fmtDateMd(sunday)}`
+                : `${Number(effMonth.slice(0, 4))}年${Number(effMonth.slice(5, 7))}月`}
             </Text>
             {/* Phase 11: 表示週がまだ取得できていない間だけ小さく知らせる
-                （キャッシュ済みの週では出ない） */}
-            {!weekLoaded && (
+                （キャッシュ済みの週では出ない）。Phase 35: 月も同じ */}
+            {(viewMode === 'week' ? !weekLoaded : !monthLoaded) && (
               <ActivityIndicator color={C.faint} size="small" />
             )}
             <Pressable
               style={styles.weekNavBtn}
-              onPress={() => shiftWeek(1)}
-              accessibilityLabel="次の週"
+              onPress={() =>
+                viewMode === 'week' ? shiftWeek(1) : shiftMonth(1)
+              }
+              accessibilityLabel={viewMode === 'week' ? '次の週' : '次の月'}
               hitSlop={6}
             >
               <ChevronRightIcon size={16} />
             </Pressable>
-            <Pressable
-              style={[
-                styles.weekTodayBtn,
-                monday === mondayOf(today) && styles.weekTodayBtnOff,
-              ]}
-              onPress={goThisWeek}
-              disabled={monday === mondayOf(today)}
-              hitSlop={6}
-            >
-              <Text
+            {viewMode === 'week' ? (
+              <Pressable
                 style={[
-                  styles.weekTodayText,
-                  monday === mondayOf(today) && { color: C.faint },
+                  styles.weekTodayBtn,
+                  monday === mondayOf(today) && styles.weekTodayBtnOff,
                 ]}
+                onPress={goThisWeek}
+                disabled={monday === mondayOf(today)}
+                hitSlop={6}
               >
-                今週
-              </Text>
-            </Pressable>
+                <Text
+                  style={[
+                    styles.weekTodayText,
+                    monday === mondayOf(today) && { color: C.faint },
+                  ]}
+                >
+                  今週
+                </Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                style={[
+                  styles.weekTodayBtn,
+                  effMonth === today.slice(0, 7) && styles.weekTodayBtnOff,
+                ]}
+                onPress={goThisMonth}
+                disabled={effMonth === today.slice(0, 7)}
+                hitSlop={6}
+              >
+                <Text
+                  style={[
+                    styles.weekTodayText,
+                    effMonth === today.slice(0, 7) && { color: C.faint },
+                  ]}
+                >
+                  今月
+                </Text>
+              </Pressable>
+            )}
+            {/* Phase 21: 「＋」で予定追加（デフォルトは addFromButton）。
+                Phase 35: 月モードでは週基準のデフォルトが合わないため出さない */}
+            {viewMode === 'week' && (
+              <Pressable
+                testID="tt-add-btn"
+                style={styles.weekAddBtn}
+                onPress={addFromButton}
+                accessibilityLabel="予定を追加"
+                hitSlop={6}
+              >
+                <PlusIcon color={C.ink} size={16} />
+              </Pressable>
+            )}
           </View>
 
+          {viewMode === 'week' ? (
+            <>
           {/* 固定ヘッダー（日付＋終日帯） */}
           <View style={{ flexDirection: 'row', zIndex: 30 }}>
             <View style={[styles.gutterHead, { height: HEADER_H + allDayH }]}>
@@ -722,9 +1053,42 @@ export default function TimetableScreen({
               </GHScrollView>
             </View>
           </GHScrollView>
+            </>
+          ) : (
+            // Phase 35c: 月グリッドは横スワイプで前後の月へ滑る。
+            // はみ出しをクリップする外枠の中で、グリッド全体を
+            // translateX で動かす（GestureDetector は月モード専用）。
+            <View style={{ flex: 1, overflow: 'hidden' }}>
+              <GestureDetector gesture={monthSwipe}>
+                <Animated.View
+                  style={[{ flex: 1 }, monthSlideStyle]}
+                  onLayout={(e) => {
+                    monthWRef.current = e.nativeEvent.layout.width;
+                    monthWSV.value = e.nativeEvent.layout.width;
+                  }}
+                >
+                  <TtMonthGrid
+                    days={monthDays}
+                    month={effMonth}
+                    today={today}
+                    eventsByDay={monthCellEvents}
+                    onPickDay={pickMonthDay}
+                  />
+                </Animated.View>
+              </GestureDetector>
+            </View>
+          )}
         </>
       )}
 
+      <TtDaySheet
+        day={sheetDay}
+        eventsForDay={sheetEventsForDay}
+        onClose={() => setSheetDay(null)}
+        onEdit={openEdit}
+        guardBegin={guardBegin}
+        guardEnd={guardEnd}
+      />
       <EventAddPopup
         visible={!!addInit}
         calendars={calendars}
@@ -743,6 +1107,238 @@ export default function TimetableScreen({
       />
 
       <Flash toast={toast} />
+    </View>
+  );
+}
+
+/* ---------- Phase 35: 月グリッド（月曜始まり・常時6週） ----------
+ * セルには生活ブロック（計画カレンダー）を出さず、通常予定だけを
+ * 示す（fields の MonthGrid と同じ見た目言語: 曜日見出しは
+ * 月〜日、土=青・日=赤、他月は減衰、今日は charcoal 塗りの丸）。
+ * 日タップでボトムシート（TtDaySheet）が開く。
+ * Phase 35b: セル内は色バーではなく、予定名入りの小さいラベル帯
+ * （予定色の淡い背景 + 予定色の文字 9px・1行・末尾省略）に変更。 */
+
+/** 予定色（#RRGGBB / #RRGGBBAA）を 6 桁 hex に正規化（失敗時は C.blue） */
+function hexOf(color: string | undefined): string {
+  const m = /^#([0-9a-fA-F]{6})/.exec((color || '').trim());
+  return m ? `#${m[1]}` : C.blue;
+}
+
+/** 予定色の淡い背景色（rgba 文字列） */
+function tintOf(color: string | undefined, alpha: number): string {
+  const hex = hexOf(color);
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+function TtMonthGrid({
+  days,
+  month,
+  today,
+  eventsByDay,
+  onPickDay,
+}: {
+  days: string[];
+  month: string;
+  today: string;
+  eventsByDay: Map<string, CalEvent[]>;
+  onPickDay: (ymd: string) => void;
+}) {
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.mWdRow}>
+        {['月', '火', '水', '木', '金', '土', '日'].map((w, i) => (
+          <Text
+            key={w}
+            style={[
+              styles.mWdText,
+              i === 5 && { color: C.blue },
+              i === 6 && { color: C.red },
+            ]}
+          >
+            {w}
+          </Text>
+        ))}
+      </View>
+      {Array.from({ length: 6 }, (_, r) => (
+        <View key={r} style={[styles.mRow, r === 0 && { borderTopWidth: 0 }]}>
+          {days.slice(r * 7, r * 7 + 7).map((ymd) => {
+            const d = parseYmd(ymd);
+            const dow = d.getDay();
+            const out = ymd.slice(0, 7) !== month;
+            const isToday = ymd === today;
+            const evs = eventsByDay.get(ymd) || [];
+            return (
+              <Pressable
+                key={ymd}
+                testID={`tt-cell-${ymd}`}
+                style={[styles.mCell, out && { opacity: 0.32 }]}
+                onPress={() => onPickDay(ymd)}
+                accessibilityLabel={`${d.getMonth() + 1}月${d.getDate()}日の予定`}
+              >
+                <View style={[styles.mNum, isToday && styles.mNumToday]}>
+                  <Text
+                    style={[
+                      styles.mNumText,
+                      !isToday && dow === 0 && { color: C.red },
+                      !isToday && dow === 6 && { color: C.blue },
+                      isToday && { color: '#fff' },
+                    ]}
+                  >
+                    {d.getDate()}
+                  </Text>
+                </View>
+                <View style={styles.mBars}>
+                  {evs.slice(0, 3).map((ev, i) => (
+                    <View
+                      key={`${ev.href}|${ev.recId ?? ''}|${i}`}
+                      testID={`tt-bar-${ymd}`}
+                      style={[
+                        styles.mStrip,
+                        { backgroundColor: tintOf(ev.color, 0.16) },
+                      ]}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        ellipsizeMode="tail"
+                        style={[styles.mStripText, { color: hexOf(ev.color) }]}
+                      >
+                        {ev.title}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+                {evs.length > 3 && (
+                  <Text style={styles.mMore}>+{evs.length - 3}</Text>
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/* ---------- Phase 35: 日リストのボトムシート ----------
+ * セルと違い、その日の全予定（生活ブロックを含む）をカレンダータブの
+ * 週リストと同じ行形式で出す。行タップで既存の予定エディタが開く
+ * （エディタは Modal なので、シートはツリー内のオーバーレイとして
+ * 実装し、エディタを閉じてもシートが残るようにする）。
+ * 退場アニメーションのため、閉じた後も最後の日を保持して描く。 */
+function TtDaySheet({
+  day,
+  eventsForDay,
+  onClose,
+  onEdit,
+  guardBegin,
+  guardEnd,
+}: {
+  day: string | null;
+  eventsForDay: (ymd: string) => CalEvent[];
+  onClose: () => void;
+  onEdit: (ev: CalEvent) => void;
+  guardBegin: () => void;
+  guardEnd: () => void;
+}) {
+  const [shownDay, setShownDay] = useState<string | null>(null);
+  const anim = useSharedValue(0);
+  useEffect(() => {
+    if (day) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setShownDay(day);
+      anim.value = withSpring(1, SHEET_SPRING);
+    } else {
+      anim.value = withSpring(0, SHEET_SPRING);
+      const t = setTimeout(() => setShownDay(null), 340);
+      return () => clearTimeout(t);
+    }
+  }, [day, anim]);
+  const backdropStyle = useAnimatedStyle(() => ({ opacity: anim.value }));
+  const panelStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: (1 - anim.value) * 560 }],
+  }));
+  if (!shownDay) return null;
+  const evs = eventsForDay(shownDay);
+  const isToday = shownDay === todayJst();
+  return (
+    <View style={styles.sheetRoot} pointerEvents={day ? 'auto' : 'none'}>
+      <Animated.View style={[styles.sheetBackdrop, backdropStyle]}>
+        <Pressable
+          style={{ flex: 1 }}
+          onPress={onClose}
+          accessibilityLabel="日リストを閉じる"
+        />
+      </Animated.View>
+      <Animated.View style={[styles.sheetPanel, panelStyle]} testID="tt-day-sheet">
+        <GlassFill radius={26} />
+        <View style={styles.sheetHandle} />
+        <View style={styles.sheetHead}>
+          <Text style={styles.sheetTitle}>{fmtDateJa(shownDay)}</Text>
+          {isToday && (
+            <View style={styles.sheetTodayBadge}>
+              <Text style={styles.sheetTodayBadgeText}>今日</Text>
+            </View>
+          )}
+          <Pressable
+            style={styles.sheetCloseBtn}
+            onPress={onClose}
+            hitSlop={6}
+            accessibilityLabel="閉じる"
+          >
+            <XIcon size={14} strokeWidth={2.2} />
+          </Pressable>
+        </View>
+        <GHScrollView
+          style={{ flexGrow: 0 }}
+          showsVerticalScrollIndicator={false}
+          onScrollBeginDrag={guardBegin}
+          onMomentumScrollBegin={guardBegin}
+          onScrollEndDrag={guardEnd}
+          onMomentumScrollEnd={guardEnd}
+        >
+          {evs.length === 0 ? (
+            <Text style={styles.sheetNone}>予定なし</Text>
+          ) : (
+            evs.map((ev) => {
+              const life = isLifeBlock(ev);
+              return (
+                <Pressable
+                  key={evKey(ev)}
+                  style={styles.sheetRow}
+                  onPress={() => onEdit(ev)}
+                >
+                  <Text
+                    style={[styles.sheetTime, life && styles.sheetTimeLife]}
+                  >
+                    {ev.allDay
+                      ? '終日'
+                      : `${fmtTime(ev.start)}–${fmtTime(ev.end)}`}
+                  </Text>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      style={[
+                        styles.sheetEvTitle,
+                        life && styles.sheetEvTitleLife,
+                      ]}
+                    >
+                      {ev.title}
+                    </Text>
+                    <Text
+                      style={[styles.sheetEvCal, life && styles.sheetEvCalLife]}
+                    >
+                      {ev.calendar}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })
+          )}
+          <View style={{ height: 6 }} />
+        </GHScrollView>
+      </Animated.View>
     </View>
   );
 }
@@ -840,7 +1436,7 @@ const DayColumn = React.memo(function DayColumn({
                 dayIndex={dayIndex}
                 dayW={dayW}
                 top={Math.max(0, it.s) * PXMIN + 3}
-                height={Math.max(30, (Math.min(it.e, DAY_MIN) - it.s) * PXMIN - 6)}
+                height={drawH(it)}
                 left={it.lane * laneW + 3}
                 width={laneW - 6}
                 draggable
@@ -862,7 +1458,7 @@ const DayColumn = React.memo(function DayColumn({
                 styles.lifeBlock,
                 {
                   top: Math.max(0, it.s) * PXMIN + 3,
-                  height: Math.max(24, (Math.min(it.e, DAY_MIN) - it.s) * PXMIN - 6),
+                  height: drawH(it),
                 },
               ]}
             >
@@ -906,7 +1502,7 @@ const DayColumn = React.memo(function DayColumn({
             dayIndex={dayIndex}
             dayW={dayW}
             top={Math.max(0, it.s) * PXMIN + 3}
-            height={Math.max(30, (Math.min(it.e, DAY_MIN) - it.s) * PXMIN - 6)}
+            height={drawH(it)}
             left={it.lane * laneW + 3}
             width={laneW - 6}
             // 日跨ぎ予定の継続ブロック（開始日以外の列）はドラッグ不可
@@ -1242,8 +1838,12 @@ const EventBlock = React.memo(function EventBlock({
         })
         .onBegin((e) => {
           'worklet';
+          // Phase 28b: 実高さ化で短いブロック（例 24px）は端ゾーン 18px
+          // 同士が重なり 'move' に到達できなくなるため、端ゾーンは
+          // 高さの 1/3 を上限に縮める（54px 以上では従来どおり 18px）。
+          const edge = Math.min(EDGE, heightSV.value / 3);
           zone.value =
-            e.y <= EDGE ? 'top' : e.y >= heightSV.value - EDGE ? 'bottom' : 'move';
+            e.y <= edge ? 'top' : e.y >= heightSV.value - edge ? 'bottom' : 'move';
         })
         .onStart(() => {
           'worklet';
@@ -1410,6 +2010,14 @@ const EventBlock = React.memo(function EventBlock({
     shadowRadius: grabbing.value ? 24 : 8,
   }));
 
+  // Phase 28b: 実高さで描くため、低いブロックは中身を詰める（箱は伸ばさない）。
+  // 時刻行まで入るのは 52px 以上。それ未満はタイトルだけ、30px 未満は
+  // タイトル1行＋小さめの文字にする。ドラッグ中の時刻ラベルも時刻行に
+  // 載るため短いブロックでは出ないが、ドロップ先ゴーストが行き先を
+  // 示すので操作上の情報は失われない。
+  const showTime = height >= 52;
+  const tiny = height < 30;
+
   return (
     <GestureDetector
       gesture={gesture}
@@ -1426,14 +2034,20 @@ const EventBlock = React.memo(function EventBlock({
         ]}
       >
         <Text
-          style={[styles.blockTitle, life && styles.blockLifeText]}
-          numberOfLines={2}
+          style={[
+            styles.blockTitle,
+            life && styles.blockLifeText,
+            tiny && styles.blockTitleTiny,
+          ]}
+          numberOfLines={tiny ? 1 : 2}
         >
           {ev.title}
         </Text>
-        <Text style={[styles.blockTime, life && styles.blockLifeText]}>
-          {label || `${fmtTime(ev.start)}–${fmtTime(ev.end)}`}
-        </Text>
+        {showTime ? (
+          <Text style={[styles.blockTime, life && styles.blockLifeText]}>
+            {label || `${fmtTime(ev.start)}–${fmtTime(ev.end)}`}
+          </Text>
+        ) : null}
         {draggable && height >= 56 ? (
           <>
             <View style={styles.edgeTop} pointerEvents="none">
@@ -1490,6 +2104,211 @@ const styles = StyleSheet.create({
   },
   weekTodayBtnOff: { opacity: 0.55 },
   weekTodayText: { fontFamily: FONT, fontSize: 12, fontWeight: '600', color: C.ink },
+  // Phase 21: 週ナビ右端の追加ボタン（週ナビの丸ボタンと同じガラス調）
+  weekAddBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.62)',
+    borderWidth: 1,
+    borderColor: 'rgba(100,116,139,0.10)',
+    marginLeft: 6,
+  },
+  // Phase 35: 週/月 切替（週ナビ左端のピル型セグメント）
+  segWrap: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(255,255,255,0.62)',
+    borderWidth: 1,
+    borderColor: 'rgba(100,116,139,0.10)',
+    borderRadius: 999,
+    padding: 2,
+    marginRight: 4,
+  },
+  segBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  segBtnOn: { backgroundColor: C.charcoal },
+  segText: {
+    fontFamily: FONT,
+    fontSize: 12,
+    fontWeight: '600',
+    color: C.slate,
+  },
+  segTextOn: { color: '#fff' },
+  // Phase 35: 月グリッド
+  mWdRow: { flexDirection: 'row', paddingTop: 2, paddingBottom: 5 },
+  mWdText: {
+    fontFamily: FONT,
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 11,
+    fontWeight: '500',
+    color: C.slate,
+  },
+  mRow: {
+    flexDirection: 'row',
+    flex: 1,
+    borderTopWidth: 1,
+    borderTopColor: C.hair,
+  },
+  mCell: { flex: 1, alignItems: 'center', paddingTop: 5 },
+  mNum: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mNumToday: { backgroundColor: C.charcoal },
+  mNumText: {
+    fontFamily: FONT,
+    fontSize: 13.5,
+    fontWeight: '500',
+    color: C.ink,
+    fontVariant: ['tabular-nums'],
+  },
+  mBars: { marginTop: 3, width: '88%', gap: 2 },
+  // Phase 35b: 予定名入りのラベル帯（淡い背景は tintOf、文字色は予定色）
+  mStrip: {
+    height: 13,
+    borderRadius: 3,
+    paddingHorizontal: 3,
+    justifyContent: 'center',
+  },
+  mStripText: {
+    fontFamily: FONT,
+    fontSize: 9,
+    lineHeight: 11,
+    fontWeight: '600',
+  },
+  mMore: {
+    fontFamily: FONT,
+    fontSize: 9,
+    color: C.faint,
+    marginTop: 1,
+    fontVariant: ['tabular-nums'],
+  },
+  // Phase 35: 日リストのボトムシート
+  sheetRoot: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 80,
+  },
+  sheetBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(15,23,42,0.32)',
+  },
+  sheetPanel: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    maxHeight: '80%',
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    overflow: 'hidden',
+    paddingBottom: 10,
+    ...glassShadow,
+    ...glassBlur,
+  },
+  sheetHandle: {
+    alignSelf: 'center',
+    width: 38,
+    height: 4.5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(100,116,139,0.35)',
+    marginTop: 8,
+  },
+  sheetHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 18,
+    paddingTop: 10,
+    paddingBottom: 6,
+  },
+  sheetTitle: {
+    fontFamily: FONT,
+    fontSize: 16,
+    fontWeight: '700',
+    color: C.ink,
+  },
+  sheetTodayBadge: {
+    backgroundColor: C.ink,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  sheetTodayBadgeText: {
+    fontFamily: FONT,
+    fontSize: 10.5,
+    fontWeight: '500',
+    color: '#fff',
+  },
+  sheetCloseBtn: {
+    marginLeft: 'auto',
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.62)',
+    borderWidth: 1,
+    borderColor: 'rgba(100,116,139,0.10)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingVertical: 6,
+    paddingHorizontal: 18,
+  },
+  sheetTime: {
+    fontFamily: FONT,
+    width: 86,
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: C.slate,
+    fontVariant: ['tabular-nums'],
+    lineHeight: 20,
+  },
+  sheetTimeLife: { color: C.faint },
+  sheetEvTitle: {
+    fontFamily: FONT,
+    fontSize: 14,
+    fontWeight: '600',
+    color: C.ink,
+    lineHeight: 20,
+  },
+  sheetEvTitleLife: { color: C.slate, fontWeight: '500' },
+  sheetEvCal: {
+    fontFamily: FONT,
+    fontSize: 11.5,
+    color: C.slate,
+    marginTop: 1,
+  },
+  sheetEvCalLife: { color: C.faint },
+  sheetNone: {
+    fontFamily: FONT,
+    fontSize: 12.5,
+    color: C.slate,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+  },
   gutterHead: {
     width: GUTTER,
     backgroundColor: 'rgba(255,255,255,0.68)',
@@ -1654,6 +2473,8 @@ const styles = StyleSheet.create({
     lineHeight: 14,
     textAlign: 'center',
   },
+  // Phase 28b: 30px 未満の短いブロック用（タイトル1行に収める）
+  blockTitleTiny: { fontSize: 10, lineHeight: 13 },
   blockTime: {
     fontFamily: FONT,
     fontSize: 9.5,

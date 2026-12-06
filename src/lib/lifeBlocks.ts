@@ -1,22 +1,18 @@
 import { CalEvent } from './api';
 
 /**
- * 生活ブロック（Phase 7）: 空き時間計算のための固定枠。
- * 「計画」カレンダーにある 学校 / 部活 / 睡眠 / 移動 の繰り返し予定が対象
- * （ユーザー合意の識別ルール = カレンダー名 + タイトル完全一致）。
- * API の CalEvent にはこれ以上のマーカー（色は他の予定と共通）が無いため、
- * この規則が最も堅牢な識別方法になる。
+ * 生活ブロック: 時間割の背景表示と空き時間計算のための固定枠。
+ * 識別ルール（Phase 21b、ユーザー決定 2026-12-05）:
+ * **「計画」カレンダーの予定は全件が生活ブロック**。タイトル判定はしない
+ * （計画カレンダー自体を生活カレンダーとする運用に変わったため）。
+ * Phase 7〜21 の旧ルール（カレンダー名 + タイトル 学校/部活/睡眠/移動 の
+ * 完全一致）は廃止。シート書き出し（Phase 21、Worker 側 SHEET_BG_CALENDAR）
+ * と定義を統一してある — 片方だけ戻さないこと。
  */
 export const LIFE_BLOCK_CALENDAR = '計画';
-export const LIFE_BLOCK_TITLES: ReadonlySet<string> = new Set([
-  '学校',
-  '部活',
-  '睡眠',
-  '移動',
-]);
 
 export function isLifeBlock(ev: CalEvent): boolean {
-  return ev.calendar === LIFE_BLOCK_CALENDAR && LIFE_BLOCK_TITLES.has(ev.title);
+  return ev.calendar === LIFE_BLOCK_CALENDAR;
 }
 
 /** フォーム値（"YYYY-MM-DD" / "YYYY-MM-DDTHH:MM"）を API 形式の ISO にそろえる */

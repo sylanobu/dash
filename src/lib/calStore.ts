@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
-import { ApiError, CalEvent, CalResponse, fetchCalendar } from './api';
-import { addDays } from './date';
+import { ApiError, CalEvent, CalResponse } from './api';
+import { fetchCalendarRouted, getCalSource, initCalSource } from './calSource';
+import { addDays, mondayOf, todayJst } from './date';
 import { isTempHref } from './lifeBlocks';
 
 /**
@@ -71,26 +72,34 @@ export function setCalUnauthorizedHandler(fn: (() => void) | null): void {
 // ---------- 永続キャッシュ ----------
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+function persistNow(): Promise<void> {
+  if (!state.data) return Promise.resolve();
+  return AsyncStorage.setItem(
+    CACHE_KEY,
+    JSON.stringify({
+      v: 1,
+      // Phase 44: 取得元（worker / eventkit）。起動時に現在の取得元と
+      // 食い違えば破棄して取り直す（別経路の href が混ざらないように）
+      source: getCalSource(),
+      events: state.data.events,
+      calendars: state.data.calendars,
+      weeks: state.loadedWeeks,
+      at: Date.now(),
+    })
+  ).catch(() => {
+    /* 保存できなくても表示は続ける */
+  });
+}
 function persist() {
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    if (!state.data) return;
-    AsyncStorage.setItem(
-      CACHE_KEY,
-      JSON.stringify({
-        v: 1,
-        events: state.data.events,
-        calendars: state.data.calendars,
-        weeks: state.loadedWeeks,
-        at: Date.now(),
-      })
-    ).catch(() => {
-      /* 保存できなくても表示は続ける */
-    });
+    void persistNow();
   }, 400);
 }
 
 let hydrated = false;
+/** 復元したキャッシュの取得元（Phase 44。旧キャッシュは worker 扱い） */
+let hydratedSource: string | null = null;
 /** ディスク上の前回キャッシュを読み込む（起動時に1回。速い描画のため） */
 export async function hydrateCalCache(): Promise<void> {
   if (hydrated) return;
@@ -100,6 +109,7 @@ export async function hydrateCalCache(): Promise<void> {
     if (!raw) return;
     const p = JSON.parse(raw);
     if (!p || !Array.isArray(p.events)) return;
+    hydratedSource = typeof p.source === 'string' ? p.source : 'worker';
     // 復元した週は stale（裏で再取得するまで最新とは限らない）
     for (const w of p.weeks || []) staleWeeks.add(w);
     if (!state.data) {
@@ -301,15 +311,54 @@ export function unregisterCalPending(id: number): void {
 const staleWeeks = new Set<string>();
 /** 画面が表示対象にしている週（キャッシュ削除後の再取得対象） */
 const wantedWeeks = new Set<string>();
-const inflight = new Map<string, Promise<void>>();
+const inflight = new Map<string, Promise<boolean>>();
+/**
+ * Phase 42: 全再同期／キャッシュ削除より前に飛んでいた取得が、後から
+ * 古い内容で上書きしないための世代番号。再同期開始時に進め、古い世代の
+ * 応答は破棄する（その週が表示対象なら再同期後に取り直す）。
+ */
+let calGeneration = 0;
+let resyncInflight: Promise<void> | null = null;
+
+/**
+ * Phase 28: サーバー応答に同一実施回が二重に含まれていた場合の防御。
+ * iCloud 側に RECURRENCE-ID の異なる上書きが複数残ると、同じ uid・開始・
+ * 終了の実施回が2件返り、時間割で同じ予定が横並びに潰れて描かれた
+ * （2026-12-04 の移動）。サーバー側でも除去するが、キャッシュ経由の
+ * 旧応答にも効くよう取り込み時にも落とす。マスターの元の回に紐づく
+ * 側（recId が開始時刻と異なるもの）を優先して残す。
+ */
+function dedupeFreshEvents(events: CalEvent[]): CalEvent[] {
+  const seen = new Map<string, number>();
+  const out: CalEvent[] = [];
+  for (const ev of events) {
+    if (!ev.uid) {
+      out.push(ev);
+      continue;
+    }
+    const key = `${ev.uid}|${ev.start}|${ev.end}`;
+    const prevIdx = seen.get(key);
+    if (prevIdx === undefined) {
+      seen.set(key, out.length);
+      out.push(ev);
+      continue;
+    }
+    const prev = out[prevIdx];
+    const prevSelf = !!prev.recId && prev.recId === prev.start;
+    const curSelf = !!ev.recId && ev.recId === ev.start;
+    if (prevSelf && !curSelf) out[prevIdx] = ev;
+  }
+  return out;
+}
 
 /** 取得範囲 [from, to] と重なる既存予定を fresh で置き換える */
 function mergeRange(
   base: CalEvent[],
-  fresh: CalEvent[],
+  freshIn: CalEvent[],
   from: string,
   to: string
 ): CalEvent[] {
+  const fresh = dedupeFreshEvents(freshIn);
   const key = (e: CalEvent) =>
     `${e.title}|${e.start.slice(0, 16)}|${e.end.slice(0, 16)}`;
   prunePending(Date.now());
@@ -391,13 +440,16 @@ async function fetchRange(
   from: string,
   to: string,
   weeks: string[]
-): Promise<void> {
+): Promise<boolean> {
   const id = `${from}..${to}`;
   const existing = inflight.get(id);
   if (existing) return existing;
+  const generation = calGeneration;
   const p = (async () => {
     try {
-      const j = await fetchCalendar(from, to);
+      const j = await fetchCalendarRouted(from, to);
+      // Phase 42: 全再同期／キャッシュ削除をまたいだ古い応答は破棄する
+      if (generation !== calGeneration) return false;
       const events = mergeRange(state.data?.events || [], j.events, from, to);
       for (const w of weeks) staleWeeks.delete(w);
       emit({
@@ -409,15 +461,17 @@ async function fetchRange(
         err: '',
       });
       persist();
+      return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         unauthorizedHandler?.();
-        return;
+        return false;
       }
       // データが何も無いときだけエラー表示に使う（既存表示は壊さない）
-      if (!state.data) {
+      if (!state.data && generation === calGeneration) {
         emit({ ...state, err: '予定の読み込みに失敗しました' });
       }
+      return false;
     } finally {
       inflight.delete(id);
     }
@@ -444,10 +498,107 @@ export function ensureCalWeek(monday: string): void {
   }
 }
 
-/** 編集後の整合用: 表示週だけを強制的に取り直す */
-export function refreshCalWeek(monday: string): void {
+/**
+ * 編集後の整合用／引っ張り再同期用: 表示週だけを強制的に取り直す。
+ * 戻り値は取得成否（引っ張り再同期のスピナーと失敗表示に使う）。
+ * カレンダーページでこれを実行すれば、同じストアを読む時間割も
+ * 次に開いたときに新しい予定で描かれる（時間割内には引っ張り操作を
+ * 付けない — ドラッグ等のジェスチャ競合を避けるため）。
+ */
+export function refreshCalWeek(monday: string): Promise<boolean> {
   wantedWeeks.add(monday);
-  void fetchRange(monday, addDays(monday, 6), [monday]);
+  return fetchRange(monday, addDays(monday, 6), [monday]);
+}
+
+/**
+ * Phase 42: 設定の「すべて再同期」用に、予定キャッシュを捨てて
+ * 既知の全週（取得済み＋表示対象＋今週前後）をサーバーから取り直す。
+ * - 永続キャッシュ（AsyncStorage）は先に削除し、成功後に新しい内容で
+ *   保存し直す。ログイン状態と設定には触らない。
+ * - 取得が全部成功するまで現在の表示は壊さない。失敗したら throw し、
+ *   呼び出し側が失敗として表示する。
+ * - 未確定の楽観ミューテーション台帳は保持する（保存直後に再同期しても
+ *   iCloud 反映前の古い内容へスナップバックしないため）。
+ * - 時間割はこのストアを読むだけなので、ここで更新すれば次に開いた
+ *   時間割にも新しい予定が出る。
+ */
+export function resyncCalendar(): Promise<void> {
+  if (resyncInflight) return resyncInflight;
+  const run = (async () => {
+    calGeneration++;
+    const generation = calGeneration;
+    const currentMonday = mondayOf(todayJst());
+    const weekSet = new Set<string>([
+      ...state.loadedWeeks,
+      ...wantedWeeks,
+      addDays(currentMonday, -7),
+      currentMonday,
+      addDays(currentMonday, 7),
+    ]);
+    const weeks = Array.from(weekSet).sort();
+
+    // 連続した週をまとめ、長すぎる範囲は最大9週ごとに分けて取得する
+    const ranges: { from: string; to: string; weeks: string[] }[] = [];
+    for (const week of weeks) {
+      const last = ranges[ranges.length - 1];
+      if (
+        last &&
+        last.weeks.length < 9 &&
+        addDays(last.weeks[last.weeks.length - 1], 7) === week
+      ) {
+        last.weeks.push(week);
+        last.to = addDays(week, 6);
+      } else {
+        ranges.push({ from: week, to: addDays(week, 6), weeks: [week] });
+      }
+    }
+
+    try {
+      await AsyncStorage.removeItem(CACHE_KEY);
+    } catch {
+      /* 消せなくても再取得と上書き保存で置き換える */
+    }
+
+    let responses: CalResponse[];
+    try {
+      responses = await Promise.all(
+        ranges.map((r) => fetchCalendarRouted(r.from, r.to))
+      );
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) unauthorizedHandler?.();
+      throw e;
+    }
+    if (generation !== calGeneration) {
+      throw new Error('calendar resync superseded');
+    }
+
+    // 古いメモリ内容は持ち越さず、取得範囲ぶんだけで組み立て直す。
+    // mergeRange が未確定 upsert / 削除 tombstone を優先適用する。
+    let events: CalEvent[] = [];
+    let calendars = state.data?.calendars || [];
+    ranges.forEach((range, i) => {
+      events = mergeRange(events, responses[i].events, range.from, range.to);
+      if (responses[i].calendars?.length) calendars = responses[i].calendars;
+    });
+    for (const week of weeks) staleWeeks.delete(week);
+    emit({
+      data: { events, calendars },
+      loadedWeeks: weeks,
+      err: '',
+    });
+    await persistNow();
+
+    // 再同期中に新しく表示対象になった週（古い世代として破棄された
+    // 取得を含む）は、ここで取り直して空白を残さない。
+    for (const week of wantedWeeks) {
+      if (!state.loadedWeeks.includes(week)) ensureCalWeek(week);
+    }
+  })();
+  const tracked: Promise<void> = run.finally(() => {
+    if (resyncInflight === tracked) resyncInflight = null;
+  });
+  resyncInflight = tracked;
+  return tracked;
 }
 
 /**
@@ -467,6 +618,7 @@ export function replaceCalData(resp: CalResponse): void {
  * 削除後は、表示中の週を表示が真っ白にならないよう裏で取り直す。
  */
 export async function clearCalCache(): Promise<void> {
+  calGeneration++;
   try {
     await AsyncStorage.removeItem(CACHE_KEY);
   } catch {
@@ -482,5 +634,29 @@ export async function clearCalCache(): Promise<void> {
       w,
       addDays(w, 7),
     ]);
+  }
+}
+
+// ---------- 取得元（Worker / EventKit）の切り替え（Phase 44） ----------
+
+/**
+ * 取得元が変わったときの後始末。別経路の href を持つキャッシュと
+ * 未確定台帳を捨て、表示中の週を新しい取得元で取り直す。
+ */
+export async function resetCalForSourceSwitch(): Promise<void> {
+  hydratedSource = getCalSource();
+  await clearCalCache();
+}
+
+/**
+ * 起動時の取得元解決（hydrateCalCache の後に呼ぶ）。
+ * 復元したキャッシュの取得元と現在の取得元が食い違う場合
+ * （権限を取り消された、トグル変更が別セッションで起きた等）は
+ * キャッシュを破棄して取り直す。
+ */
+export async function initCalendarSource(): Promise<void> {
+  const source = await initCalSource();
+  if (hydratedSource && hydratedSource !== source) {
+    await resetCalForSourceSwitch();
   }
 }

@@ -3,13 +3,11 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   CalEvent,
   EventForm,
-  calendarAdd,
-  calendarCopy,
-  calendarDelete,
   formFromEvent,
   payloadFromForm,
-  updateEvent,
 } from '../lib/api';
+import { calAdd, calCopy, calDelete, calUpdate } from '../lib/calendarApi';
+import { CalWritePayload } from '../lib/eventKitMap';
 import { addDays, fmtDurMin } from '../lib/date';
 import { tempHref, toIsoLocal } from '../lib/lifeBlocks';
 import { C, FONT } from '../lib/theme';
@@ -508,11 +506,13 @@ function EventAddForm({
     }
     setBusy(true);
     try {
-      // Web 版と同じく、選んだ日付ごとに /api/calendar/add を順に呼ぶ
+      // Web 版と同じく、選んだ日付ごとに順に呼ぶ（Phase 44: 経路振り分け＋キュー）
+      let queued = false;
       for (const p of payloads) {
-        await calendarAdd(p);
+        const r = await calAdd(p as unknown as CalWritePayload);
+        if (r === 'queued') queued = true;
       }
-      onDone(msg);
+      onDone(queued ? 'オフラインのため、接続が戻ったら送信します' : msg);
     } catch {
       setErr('追加に失敗しました');
     }
@@ -664,8 +664,12 @@ function EventEditForm({
     }
     setBusy(true);
     try {
-      await updateEvent(body);
-      onDone('予定を変更しました');
+      const r = await calUpdate(body as unknown as CalWritePayload, { ev });
+      onDone(
+        r === 'queued'
+          ? 'オフラインのため、接続が戻ったら送信します'
+          : '予定を変更しました'
+      );
     } catch {
       setErr('保存に失敗しました');
     }
@@ -684,8 +688,12 @@ function EventEditForm({
     }
     setBusy(true);
     try {
-      await calendarCopy(ev.href);
-      onDone('予定をコピーしました');
+      const r = await calCopy(ev);
+      onDone(
+        r === 'queued'
+          ? 'オフラインのため、接続が戻ったら送信します'
+          : '予定をコピーしました'
+      );
     } catch {
       setErr('コピーに失敗しました');
     }
@@ -703,8 +711,12 @@ function EventEditForm({
     }
     setBusy(true);
     try {
-      await calendarDelete({ href: ev.href, scope, occStart });
-      onDone('予定を削除しました');
+      const r = await calDelete({ href: ev.href, scope, occStart }, { ev });
+      onDone(
+        r === 'queued'
+          ? 'オフラインのため、接続が戻ったら送信します'
+          : '予定を削除しました'
+      );
     } catch {
       setErr('削除に失敗しました');
     }

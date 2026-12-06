@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,10 +15,16 @@ import { useAuth } from '../lib/AuthContext';
 import { WEEK, addDays, fmtDurMin, mondayOf, pad, todayJst } from '../lib/date';
 import { C, FONT, common, glassBlur, glassShadow } from '../lib/theme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { requestResync, useResyncHandler } from '../lib/resync';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
 import { Seg } from './fields';
 import { GlassFill } from './GlassFill';
+import {
+  WebPullRefreshIndicator,
+  useWebPullToRefresh,
+} from './PullToRefresh';
 import RecordSheetExport from './RecordSheetExport';
+import { Flash, useFlash } from './ui';
 
 type Period = 'week' | 'month' | 'all';
 const PALETTE = [
@@ -66,20 +73,51 @@ export default function StatsScreen() {
   const [hmH, setHmH] = useState(0);
   // Phase 20: 学習記録表（学校提出様式）の画像書き出し
   const [showExport, setShowExport] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [toast, flash] = useFlash();
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     try {
       const j = await fetchStats();
       setStats(j);
       setErr('');
+      return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         await signOut();
-        return;
+        return false;
       }
       setErr('統計を読み込めませんでした');
+      return false;
     }
   }, [signOut]);
+
+  // Phase 42: 引っ張り再同期と設定の「すべて再同期」の受け口
+  useResyncHandler(
+    'stats',
+    useCallback(
+      async (payload) => {
+        if (payload.stats) {
+          setStats(payload.stats);
+          setErr('');
+          return;
+        }
+        if (!(await load())) throw new Error('統計の再同期に失敗しました');
+      },
+      [load]
+    )
+  );
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await requestResync('stats');
+    } catch {
+      flash('再同期に失敗しました');
+    } finally {
+      setRefreshing(false);
+    }
+  }, [flash]);
+  const webPull = useWebPullToRefresh(onRefresh, refreshing);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -523,6 +561,16 @@ export default function StatsScreen() {
           paddingBottom: bottomClearance,
           paddingTop: insets.top,
         }}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={C.blue}
+            title="再同期中"
+            titleColor={C.slate}
+          />
+        }
+        {...webPull.touchHandlers}
       >
         <View style={styles.head}>
           <Text style={styles.title}>学習統計</Text>
@@ -641,6 +689,12 @@ export default function StatsScreen() {
           </>
         )}
       </ScrollView>
+      <WebPullRefreshIndicator
+        refreshing={refreshing}
+        pullDistance={webPull.pullDistance}
+        top={insets.top}
+      />
+      <Flash toast={toast} />
       <RecordSheetExport
         visible={showExport}
         onClose={() => setShowExport(false)}

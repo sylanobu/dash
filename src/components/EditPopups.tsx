@@ -3,14 +3,12 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   DashRecord,
   DashTask,
-  recordDelete,
-  recordUpdate,
-  taskDelete,
   taskLabel,
-  taskSetDate,
 } from '../lib/api';
+import { runMutation } from '../lib/offlineQueue';
 import { C, FONT } from '../lib/theme';
 import { DateField, Fld, Input, Popup, TimeField } from './fields';
+import { SubjectChips } from './SubjectChips';
 import { Btn } from './ui';
 
 /** .edit-sep */
@@ -152,8 +150,16 @@ function TaskEditForm({
     }
     setBusy(true);
     try {
-      await taskSetDate(task.id, date);
-      onDone(`${date} に移しました`);
+      const r = await runMutation(
+        'taskSetDate',
+        { id: task.id, date },
+        'タスクの日付変更'
+      );
+      onDone(
+        r.status === 'queued'
+          ? 'オフラインのため、接続が戻ったら送信します'
+          : `${date} に移しました`
+      );
     } catch {
       onDone('移動に失敗しました');
     }
@@ -166,8 +172,12 @@ function TaskEditForm({
     }
     setBusy(true);
     try {
-      await taskDelete(task.id);
-      onDone('削除しました');
+      const r = await runMutation('taskDelete', { id: task.id }, 'タスクの削除');
+      onDone(
+        r.status === 'queued'
+          ? 'オフラインのため、接続が戻ったら送信します'
+          : '削除しました'
+      );
     } catch {
       onDone('削除に失敗しました');
     }
@@ -207,6 +217,8 @@ export interface RecordSaveValues {
   start: string;
   end: string;
   memo: string;
+  /** Phase 33: 記録の科目（"" = 未設定にクリア） */
+  subject: string;
 }
 
 export function RecordEditPopup({
@@ -263,6 +275,7 @@ function RecordEditForm({
   const [start, setStart] = useState(record.start ? record.start.slice(0, 16) : '');
   const [end, setEnd] = useState(record.end ? record.end.slice(0, 16) : '');
   const [memo, setMemo] = useState(record.memo || '');
+  const [subject, setSubject] = useState(record.subject || '');
   const [busy, setBusy] = useState(false);
   // 開くたびに記録の値へ戻す（Web は開くたびにマウントし直す）
   useEffect(() => {
@@ -272,18 +285,27 @@ function RecordEditForm({
       setStart(record.start ? record.start.slice(0, 16) : '');
       setEnd(record.end ? record.end.slice(0, 16) : '');
       setMemo(record.memo || '');
+      setSubject(record.subject || '');
     }
   }, [visible, record]);
   const save = async () => {
     if (onRequestSave) {
       // 描画優先: 即時反映して閉じる（API は呼び出し側が裏で実行）
-      onRequestSave(record, { name, start, end, memo });
+      onRequestSave(record, { name, start, end, memo, subject });
       return;
     }
     setBusy(true);
     try {
-      await recordUpdate({ id: record.id, name, start, end, memo });
-      onDone('記録を保存しました');
+      const r = await runMutation(
+        'recordUpdate',
+        { id: record.id, name, start, end, memo, subject },
+        '記録の編集'
+      );
+      onDone(
+        r.status === 'queued'
+          ? 'オフラインのため、接続が戻ったら送信します'
+          : '記録を保存しました'
+      );
     } catch {
       onDone('保存に失敗しました');
     }
@@ -296,8 +318,16 @@ function RecordEditForm({
     }
     setBusy(true);
     try {
-      await recordDelete(record.id);
-      onDone('記録を削除しました');
+      const r = await runMutation(
+        'recordDelete',
+        { id: record.id },
+        '記録の削除'
+      );
+      onDone(
+        r.status === 'queued'
+          ? 'オフラインのため、接続が戻ったら送信します'
+          : '記録を削除しました'
+      );
     } catch {
       onDone('保存に失敗しました');
     }
@@ -344,6 +374,9 @@ function RecordEditForm({
           multiline
           style={{ minHeight: 44, textAlignVertical: 'top' }}
         />
+      </Fld>
+      <Fld label="科目">
+        <SubjectChips value={subject} onChange={setSubject} />
       </Fld>
       <Btn
         label="保存する"

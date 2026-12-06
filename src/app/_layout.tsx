@@ -1,13 +1,21 @@
 import 'react-native-gesture-handler';
 import React, { useEffect } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, AppState, View } from 'react-native';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider, useAuth } from '../lib/AuthContext';
-import { hydrateCalCache } from '../lib/calStore';
-import { loadHiddenCalendars, loadPrefs } from '../lib/prefs';
+import { hydrateCalCache, initCalendarSource } from '../lib/calStore';
+import {
+  ensureMorningNotifyPermissionOnce,
+  installNotificationHandler,
+  refreshMorningNotification,
+} from '../lib/morningNotify';
+import { getQueueItems, loadQueue, pendingOpenRecord } from '../lib/offlineQueue';
+import { loadCalendarVisibility, loadPrefs } from '../lib/prefs';
+import { flushOfflineQueue } from '../lib/resync';
 import { C } from '../lib/theme';
+import { getOpenRecord, setOpenRecordLocal } from '../lib/timerStore';
 
 function Gate() {
   const { token, ready } = useAuth();
@@ -20,6 +28,36 @@ function Gate() {
     if (!token && !onLogin) router.replace('/login');
     else if (token && onLogin) router.replace('/(tabs)');
   }, [token, ready, segments, router]);
+
+  // Phase 44: ログイン後のオフラインキュー送信・朝の通知の張り直し。
+  // フォアグラウンド復帰と定期リトライでも駆動する。
+  useEffect(() => {
+    if (!token) return;
+    void (async () => {
+      await loadQueue();
+      // 未送信のタイマー開始が残っていれば計測中表示を復元する
+      const pending = pendingOpenRecord();
+      if (pending && !getOpenRecord()) setOpenRecordLocal(pending);
+      await flushOfflineQueue();
+      await ensureMorningNotifyPermissionOnce();
+      await refreshMorningNotification();
+    })();
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') {
+        void flushOfflineQueue();
+        void refreshMorningNotification();
+      }
+    });
+    const timer = setInterval(() => {
+      if (getQueueItems().some((i) => i.status === 'pending')) {
+        void flushOfflineQueue();
+      }
+    }, 60000);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, [token]);
 
   if (!ready) {
     return (
@@ -45,11 +83,18 @@ function Gate() {
 
 export default function RootLayout() {
   useEffect(() => {
-    // ハプティクス/サウンド設定の読み込み（既定 ON、読めたら反映）
-    void loadPrefs();
-    void loadHiddenCalendars();
-    // Phase 11: 前回のカレンダーキャッシュを復元し、開いてすぐ描けるようにする
-    void hydrateCalCache();
+    // Phase 44: 朝の通知のハンドラを早めに付ける
+    installNotificationHandler();
+    void (async () => {
+      // ハプティクス/サウンド設定の読み込み（既定 ON、読めたら反映）
+      await loadPrefs();
+      await loadCalendarVisibility();
+      // Phase 11: 前回のカレンダーキャッシュを復元し、開いてすぐ描けるようにする
+      await hydrateCalCache();
+      // Phase 44: カレンダーの取得元（Worker / EventKit）を解決する。
+      // キャッシュの取得元と食い違えば破棄して取り直す
+      await initCalendarSource();
+    })();
   }, []);
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

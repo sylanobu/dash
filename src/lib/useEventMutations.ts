@@ -1,13 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react';
-import {
-  CalEvent,
-  CalResponse,
-  calendarAdd,
-  calendarCopy,
-  calendarDelete,
-  updateEvent,
-} from './api';
+import { CalEvent, CalResponse } from './api';
 import { registerCalPending, unregisterCalPending } from './calStore';
+import { CalWriteOutcome, calAdd, calCopy, calDelete, calUpdate } from './calendarApi';
+import { CalWritePayload } from './eventKitMap';
 import { hapticSuccess } from './haptics';
 
 /**
@@ -79,26 +74,34 @@ export function applyLocal(
   }
 }
 
-async function runRequest(req: EventSaveRequest): Promise<void> {
+async function runRequest(req: EventSaveRequest): Promise<CalWriteOutcome> {
   switch (req.kind) {
-    case 'add':
+    case 'add': {
+      let outcome: CalWriteOutcome = 'done';
       for (const p of req.payloads || []) {
-        await calendarAdd(p);
+        const r = await calAdd(p as CalWritePayload, {
+          localEvents: req.local,
+        });
+        if (r === 'queued') outcome = 'queued';
       }
-      return;
+      return outcome;
+    }
     case 'edit':
-      await updateEvent((req.payloads || [])[0]);
-      return;
-    case 'delete':
-      await calendarDelete({
-        href: req.ev!.href,
-        scope: req.scope || 'single',
-        occStart: req.ev!.recId || req.ev!.start,
+      return calUpdate((req.payloads || [])[0] as CalWritePayload, {
+        ev: req.ev,
+        localEvents: req.local,
       });
-      return;
+    case 'delete':
+      return calDelete(
+        {
+          href: req.ev!.href,
+          scope: req.scope || 'single',
+          occStart: req.ev!.recId || req.ev!.start,
+        },
+        { ev: req.ev }
+      );
     case 'copy':
-      await calendarCopy(req.ev!.href);
-      return;
+      return calCopy(req.ev!, { localEvents: req.local });
   }
 }
 
@@ -137,7 +140,13 @@ export function useEventMutations({
       flash(req.msg);
       (async () => {
         try {
-          await runRequest(req);
+          const outcome = await runRequest(req);
+          if (outcome === 'queued') {
+            // Phase 44: オフラインで未送信。楽観表示と台帳は維持し、
+            // キューの送信時に台帳が再登録されて整合取得される
+            flash('オフラインのため、接続が戻ったら送信します');
+            return;
+          }
           hapticSuccess(); // Phase 10: 保存成功の触覚
           // サーバー（iCloud）反映を待って裏で整合させる
           setTimeout(load, 1200);

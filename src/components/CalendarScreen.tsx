@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Modal,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   View,
@@ -26,15 +27,24 @@ import {
   todayJst,
 } from '../lib/date';
 import { isLifeBlock } from '../lib/lifeBlocks';
-import { useHiddenCalendars } from '../lib/prefs';
+import {
+  effectiveHiddenNames,
+  useHiddenCalendars,
+  useShownCalendars,
+} from '../lib/prefs';
 import { C, FONT, common, glassBlur, glassShadow } from '../lib/theme';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
+import { requestResync, useResyncHandler } from '../lib/resync';
 import { useEventMutations } from '../lib/useEventMutations';
 import type { EventSaveRequest } from '../lib/useEventMutations';
 import { ErrorBoundary } from './ErrorBoundary';
 import { EventAddPopup, EventEditPopup } from './EventEditor';
 import { Switch } from './fields';
 import { GlassFill } from './GlassFill';
+import {
+  WebPullRefreshIndicator,
+  useWebPullToRefresh,
+} from './PullToRefresh';
 import TimetableScreen from './TimetableScreen';
 import { Btn, ChevronLeftIcon, ChevronRightIcon, Flash, PlusIcon, XIcon, useFlash } from './ui';
 
@@ -66,6 +76,25 @@ function hFree(m: number): string {
 
 const MINI_H = 96;
 
+/** 日跨ぎ予定をその日の区間（分）に切り取る。触れていない日は null。 */
+function segmentOfDay(
+  ev: CalEvent,
+  ymd: string
+): { startMin: number; endMin: number } | null {
+  const startDay = ev.start.slice(0, 10);
+  const endDay = ev.end.slice(0, 10);
+  if (ymd < startDay || ymd > endDay) return null;
+  const startMin =
+    startDay < ymd
+      ? 0
+      : Number(ev.start.slice(11, 13)) * 60 + Number(ev.start.slice(14, 16));
+  const endMin =
+    endDay > ymd
+      ? 1440
+      : Number(ev.end.slice(11, 13)) * 60 + Number(ev.end.slice(14, 16));
+  return endMin > startMin ? { startMin, endMin } : null;
+}
+
 /**
  * 週間サマリーカード（Web 版 WeekMini / .wk-card）。タップで時間割を全画面表示。
  * Web と同じく「表示中の週」で描く（今週固定ではない）。今日が表示週に無い週は
@@ -89,18 +118,11 @@ function WeekMini({
   const { dayMin, weekMin, todayMin } = useMemo(() => {
     // 空き計算は生活ブロックを含む全予定で数える（ブロックの主目的はこの計算）
     const timed = (cal.events || []).filter((ev) => !ev.allDay);
-    const durOf = (ev: CalEvent) => {
-      const sm = Number(ev.start.slice(11, 13)) * 60 + Number(ev.start.slice(14, 16));
-      const em = Number(ev.end.slice(11, 13)) * 60 + Number(ev.end.slice(14, 16));
-      return {
-        sm,
-        dur: Math.max(0, (ev.end.slice(0, 10) === ev.start.slice(0, 10) ? em : 1440) - sm),
-      };
-    };
     const dm = days.map((ymd) =>
-      timed
-        .filter((ev) => ev.start.slice(0, 10) === ymd)
-        .reduce((a, ev) => a + durOf(ev).dur, 0)
+      timed.reduce((a, ev) => {
+        const seg = segmentOfDay(ev, ymd);
+        return a + (seg ? seg.endMin - seg.startMin : 0);
+      }, 0)
     );
     const ti = days.indexOf(today);
     return {
@@ -171,33 +193,25 @@ function WeekMini({
             key={ymd}
             style={[styles.wkCol, ymd === today && styles.wkColToday]}
           >
-            {timed
-              .filter((ev) => ev.start.slice(0, 10) === ymd)
-              .map((ev, i) => {
-                const sm =
-                  Number(ev.start.slice(11, 13)) * 60 +
-                  Number(ev.start.slice(14, 16));
-                const em =
-                  Number(ev.end.slice(11, 13)) * 60 +
-                  Number(ev.end.slice(14, 16));
-                const dur = Math.max(
-                  0,
-                  (ev.end.slice(0, 10) === ev.start.slice(0, 10) ? em : 1440) - sm
-                );
-                return (
-                  <View
-                    key={i}
-                    style={[
-                      styles.wkBar,
-                      isLifeBlock(ev) && styles.wkBarLife,
-                      {
-                        top: (sm / 1440) * MINI_H,
-                        height: Math.max(4, (dur / 1440) * MINI_H),
-                      },
-                    ]}
-                  />
-                );
-              })}
+            {timed.map((ev, i) => {
+              const seg = segmentOfDay(ev, ymd);
+              if (!seg) return null;
+              const top = (seg.startMin / 1440) * MINI_H;
+              const height = Math.min(
+                MINI_H - top,
+                Math.max(4, ((seg.endMin - seg.startMin) / 1440) * MINI_H)
+              );
+              return (
+                <View
+                  key={i}
+                  style={[
+                    styles.wkBar,
+                    isLifeBlock(ev) && styles.wkBarLife,
+                    { top, height },
+                  ]}
+                />
+              );
+            })}
           </View>
         ))}
       </View>
@@ -231,6 +245,7 @@ export default function CalendarScreen() {
   const [ttMonday, setTtMonday] = useState(monday);
   // 時間割の「予定を表示」: OFF で生活ブロック編集モード（Phase 8）
   const [ttShowEvents, setTtShowEvents] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   const sunday = addDays(monday, 6);
 
@@ -266,8 +281,31 @@ export default function CalendarScreen() {
   // eslint-disable-next-line react-hooks/refs
   mondayRef.current = monday;
   const load = useCallback(() => {
-    refreshCalWeek(mondayRef.current);
+    void refreshCalWeek(mondayRef.current);
   }, []);
+
+  // Phase 42: カレンダーページの引っ張り再同期。表示週を強制再取得し、
+  // 同じ calStore を読む時間割も次に開いたときに新しい予定で描く。
+  // 時間割ページ内には引っ張り操作を付けない（ジェスチャ競合回避）。
+  useResyncHandler(
+    'calendar',
+    useCallback(async (payload) => {
+      if (payload.all) return; // 全再同期で calStore は更新済み
+      const ok = await refreshCalWeek(mondayRef.current);
+      if (!ok) throw new Error('予定の再同期に失敗しました');
+    }, [])
+  );
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await requestResync('calendar');
+    } catch {
+      flash('再同期に失敗しました');
+    } finally {
+      setRefreshing(false);
+    }
+  }, [flash]);
+  const webPull = useWebPullToRefresh(onRefresh, refreshing);
   // useEventMutations の setCal 互換（スナップショット差し替え → ストアへ）
   const setCal = useCallback(
     (v: React.SetStateAction<CalResponse | null>) => {
@@ -293,8 +331,14 @@ export default function CalendarScreen() {
   );
   const isThisWeek = monday === mondayOf(today);
   const calendars = cal?.calendars || [];
-  // Phase 13（項目D）: 設定で非表示にしたカレンダーの予定は出さない
-  const hiddenCals = useHiddenCalendars();
+  // Phase 13（項目D）+ Phase 21: 実効的に非表示なカレンダーの予定は出さない
+  // （共有カレンダーは既定で非表示、設定の上書きが優先）
+  const hiddenOverrides = useHiddenCalendars();
+  const shownOverrides = useShownCalendars();
+  const hiddenCals = useMemo(
+    () => effectiveHiddenNames(cal?.calendars || [], hiddenOverrides, shownOverrides),
+    [cal, hiddenOverrides, shownOverrides]
+  );
   const visEvents = useMemo(
     () => (cal?.events || []).filter((ev) => !hiddenCals.includes(ev.calendar)),
     [cal, hiddenCals]
@@ -380,10 +424,20 @@ export default function CalendarScreen() {
           onMomentumScrollBegin={guardBegin}
           onScrollEndDrag={guardEnd}
           onMomentumScrollEnd={guardEnd}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={C.blue}
+              title="再同期中"
+              titleColor={C.slate}
+            />
+          }
           contentContainerStyle={{
             paddingBottom: bottomClearance,
             paddingHorizontal: 14,
           }}
+          {...webPull.touchHandlers}
         >
           {/* 週間サマリーカード（Web と同じく表示中の週で常に出す）。
               生活ブロックは Phase 8 から常時表示（トグル廃止） */}
@@ -449,6 +503,11 @@ export default function CalendarScreen() {
           </View>
         </GHScrollView>
       )}
+      <WebPullRefreshIndicator
+        refreshing={refreshing}
+        pullDistance={webPull.pullDistance}
+        top={insets.top + 52}
+      />
 
       {/* 時間割フルスクリーン（Web の .ttfull）。
           Phase 8: 別ページとして不透明・画面幅いっぱい（横余白なし）。

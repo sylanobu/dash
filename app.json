@@ -31,7 +31,15 @@
     "plugins": [
       "expo-secure-store",
       "expo-router",
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "予定を読み書きするためにカレンダーへのアクセスを許可してください",
+          "remindersPermission": "リマインダーへのアクセスは使用しません"
+        }
+      ],
+      "expo-notifications"
     ],
     "extra": {
       "router": {

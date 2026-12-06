@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -17,13 +18,8 @@ import {
   MonthResponse,
   fetchData,
   fetchMonth,
-  freetaskAdd,
-  kadaiAdd,
-  recordStart,
-  taskDelete,
-  taskSetDate,
-  toggleTask,
 } from '../lib/api';
+import { MutationOutcome, runMutation } from '../lib/offlineQueue';
 import { useAuth } from '../lib/AuthContext';
 import {
   WEEK,
@@ -41,10 +37,15 @@ import {
   syncOpenRecord,
 } from '../lib/timerStore';
 import { hapticSelection } from '../lib/haptics';
+import { requestResync, useResyncHandler } from '../lib/resync';
 import { C, FONT, common } from '../lib/theme';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
 import { TaskEditPopup } from './EditPopups';
 import { DateField, Fld, Input, MonthGrid, Popup, Seg, UnitInput } from './fields';
+import {
+  WebPullRefreshIndicator,
+  useWebPullToRefresh,
+} from './PullToRefresh';
 import { Btn, Flash, MetaPart, PlusIcon, TaskRow, useFlash } from './ui';
 
 type Mode = 'tasks' | 'kadai';
@@ -86,20 +87,43 @@ export default function KadaiScreen() {
   const [sel, setSel] = useState(() => todayJst());
   const [cache, setCache] = useState<Record<string, MonthResponse>>({});
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [monthErr, setMonthErr] = useState('');
+  const monthInflightRef = useRef(
+    new Map<string, Promise<MonthResponse>>()
+  );
   const [toast, flash] = useFlash();
   const [addOpen, setAddOpen] = useState(false);
   const [editTask, setEditTask] = useState<DashTask | null>(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (): Promise<boolean> => {
     try {
       const d = await fetchData();
       setData(d);
       // 計測中セッションは単一ストアへ同期する（画面ごとの古い複製を参照しない）
       syncOpenRecord(d.openRecord);
+      return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) await signOut();
+      return false;
     }
   }, [signOut]);
+
+  /** 同じ月の取得を1本にまとめる（再同期と月表示 effect の二重取得防止） */
+  const fetchMonthOnce = useCallback(
+    (targetYm: string): Promise<MonthResponse> => {
+      const existing = monthInflightRef.current.get(targetYm);
+      if (existing) return existing;
+      const run = fetchMonth(targetYm).finally(() => {
+        if (monthInflightRef.current.get(targetYm) === run) {
+          monthInflightRef.current.delete(targetYm);
+        }
+      });
+      monthInflightRef.current.set(targetYm, run);
+      return run;
+    },
+    []
+  );
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -119,31 +143,103 @@ export default function KadaiScreen() {
     if (!cache[ym]) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setLoading(true);
-      fetchMonth(ym)
+      setMonthErr('');
+      fetchMonthOnce(ym)
         .then((j) => {
           if (alive) {
             setCache((c) => ({ ...c, [ym]: j }));
             setLoading(false);
           }
         })
-        .catch(() => {
-          if (alive) setLoading(false);
+        .catch((e) => {
+          if (!alive) return;
+          setLoading(false);
+          if (e instanceof ApiError && e.status === 401) void signOut();
+          else setMonthErr('タスクを読み込めませんでした');
         });
     }
     return () => {
       alive = false;
     };
-  }, [ym, cache]);
+  }, [ym, cache, fetchMonthOnce, signOut]);
 
-  const reloadMonth = useCallback(async () => {
+  const reloadMonth = useCallback(async (): Promise<boolean> => {
+    const [monthResult, dataOk] = await Promise.all([
+      fetchMonthOnce(ym)
+        .then((j) => {
+          setCache((c) => ({ ...c, [ym]: j }));
+          setMonthErr('');
+          return true;
+        })
+        .catch((e) => {
+          if (e instanceof ApiError && e.status === 401) void signOut();
+          else setMonthErr('タスクを読み込めませんでした');
+          return false;
+        }),
+      loadData(),
+    ]);
+    return monthResult && dataOk;
+  }, [ym, fetchMonthOnce, loadData, signOut]);
+
+  // Phase 42: 引っ張り再同期／すべて再同期では月キャッシュを全て捨て、
+  // 表示中の月を取り直す（他月は次に表示したときに取り直される）。
+  useResyncHandler(
+    'kadai',
+    useCallback(
+      async (payload) => {
+        const nextCache: Record<string, MonthResponse> = {};
+        if (payload.month && payload.ym) {
+          nextCache[payload.ym] = payload.month;
+        }
+        setCache(nextCache);
+        setMonthErr('');
+
+        const jobs: Promise<boolean>[] = [];
+        if (payload.data) {
+          setData(payload.data);
+          syncOpenRecord(payload.data.openRecord);
+        } else {
+          jobs.push(loadData());
+        }
+        if (!nextCache[ym]) {
+          setLoading(true);
+          jobs.push(
+            fetchMonthOnce(ym)
+              .then((j) => {
+                setCache((c) => ({ ...c, [ym]: j }));
+                return true;
+              })
+              .catch((e) => {
+                if (e instanceof ApiError && e.status === 401) {
+                  void signOut();
+                } else {
+                  setMonthErr('タスクを読み込めませんでした');
+                }
+                return false;
+              })
+              .finally(() => setLoading(false))
+          );
+        }
+        const results = await Promise.all(jobs);
+        if (results.some((ok) => !ok)) {
+          throw new Error('課題の再同期に失敗しました');
+        }
+      },
+      [ym, fetchMonthOnce, loadData, signOut]
+    )
+  );
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
     try {
-      const j = await fetchMonth(ym);
-      setCache((c) => ({ ...c, [ym]: j }));
+      await requestResync('kadai');
     } catch {
-      /* noop */
+      flash('再同期に失敗しました');
+    } finally {
+      setRefreshing(false);
     }
-    loadData();
-  }, [ym, loadData]);
+  }, [flash]);
+  const webPull = useWebPullToRefresh(onRefresh, refreshing);
 
   const toggle = useCallback(
     async (item: DashTask) => {
@@ -171,12 +267,24 @@ export default function KadaiScreen() {
           : d
       );
       try {
-        await toggleTask(item.id, next);
+        const r = await runMutation(
+          'toggle',
+          { id: item.id, done: next },
+          next ? 'タスク完了' : 'タスクを未完了に戻す'
+        );
+        if (r.status === 'queued') {
+          flash('オフラインのため、接続が戻ったら送信します');
+          return;
+        }
         if (next) {
           flash('完了しました', {
             label: '元に戻す',
             onPress: async () => {
-              await toggleTask(item.id, false).catch(() => {});
+              await runMutation(
+                'toggle',
+                { id: item.id, done: false },
+                'タスクを未完了に戻す'
+              ).catch(() => {});
               reloadMonth();
             },
           });
@@ -210,6 +318,7 @@ export default function KadaiScreen() {
         memo: '',
         materialId: item.materialId ?? null,
         material: item.material || '',
+        subject: '',
       };
       setOpenRecordLocal(temp);
       hapticSelection(); // Phase 10: 開始の触覚
@@ -217,9 +326,24 @@ export default function KadaiScreen() {
       router.navigate('/');
       (async () => {
         try {
-          const res = await recordStart(item.title, item.materialId);
-          if (res?.id && getOpenRecord()?.id === temp.id) {
-            setOpenRecordLocal({ ...temp, id: res.id });
+          const r = await runMutation<{ id: string }>(
+            'recordStart',
+            {
+              name: item.title,
+              materialId: item.materialId ?? null,
+              subject: '',
+              tempId: temp.id,
+              startedAt: temp.start as string,
+              material: item.material || '',
+            },
+            'タイマー開始'
+          );
+          if (r.status === 'queued') {
+            flash('オフラインのため、接続が戻ったら送信します');
+            return;
+          }
+          if (r.value?.id && getOpenRecord()?.id === temp.id) {
+            setOpenRecordLocal({ ...temp, id: r.value.id });
           }
           flash('タイマーを開始しました');
           loadData();
@@ -298,7 +422,7 @@ export default function KadaiScreen() {
     (
       t: DashTask,
       kind: 'kadai' | 'tasks',
-      call: () => Promise<unknown>,
+      call: () => Promise<MutationOutcome<unknown>>,
       msg: string
     ) => {
       insertLocalTask(t, kind);
@@ -306,7 +430,12 @@ export default function KadaiScreen() {
       flash(msg);
       (async () => {
         try {
-          await call();
+          const r = await call();
+          if (r.status === 'queued') {
+            // Phase 44: 未送信。一時タスクは残し、送信後の再同期で実タスクに替わる
+            flash('オフラインのため、接続が戻ったら送信します');
+            return;
+          }
           reloadMonth();
         } catch {
           removeLocalTask(t.id);
@@ -363,7 +492,15 @@ export default function KadaiScreen() {
       flash(`${date} に移しました`);
       (async () => {
         try {
-          await taskSetDate(task.id, date);
+          const r = await runMutation(
+            'taskSetDate',
+            { id: task.id, date },
+            'タスクの日付変更'
+          );
+          if (r.status === 'queued') {
+            flash('オフラインのため、接続が戻ったら送信します');
+            return;
+          }
           reloadMonth();
         } catch {
           flash('移動に失敗しました');
@@ -382,7 +519,15 @@ export default function KadaiScreen() {
       flash('削除しました');
       (async () => {
         try {
-          await taskDelete(task.id);
+          const r = await runMutation(
+            'taskDelete',
+            { id: task.id },
+            'タスクの削除'
+          );
+          if (r.status === 'queued') {
+            flash('オフラインのため、接続が戻ったら送信します');
+            return;
+          }
           reloadMonth();
         } catch {
           flash('削除に失敗しました');
@@ -465,6 +610,16 @@ export default function KadaiScreen() {
           paddingHorizontal: 14,
           paddingTop: 4 + insets.top,
         }}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={C.blue}
+            title="再同期中"
+            titleColor={C.slate}
+          />
+        }
+        {...webPull.touchHandlers}
       >
         {/* .list-head: セグメント + 青い追加ボタン */}
         <View style={styles.listHead}>
@@ -499,6 +654,30 @@ export default function KadaiScreen() {
           />
         </View>
 
+        {!!monthErr && !cache[ym] && (
+          <View style={{ alignItems: 'center', paddingVertical: 14 }}>
+            <Text style={{ fontFamily: FONT, fontSize: 13, color: C.red }}>
+              {monthErr}
+            </Text>
+            <Pressable
+              onPress={() => void reloadMonth()}
+              hitSlop={8}
+              style={{ marginTop: 8 }}
+            >
+              <Text
+                style={{
+                  fontFamily: FONT,
+                  fontSize: 13,
+                  fontWeight: '600',
+                  color: C.blue,
+                }}
+              >
+                再読み込み
+              </Text>
+            </Pressable>
+          </View>
+        )}
+
         {overdueTasks.length > 0 && (
           <>
             <Text style={styles.dayHead}>
@@ -531,6 +710,11 @@ export default function KadaiScreen() {
           )
         )}
       </ScrollView>
+      <WebPullRefreshIndicator
+        refreshing={refreshing}
+        pullDistance={webPull.pullDistance}
+        top={insets.top}
+      />
 
       {mode === 'kadai' ? (
         <KadaiAddPopup
@@ -547,12 +731,16 @@ export default function KadaiScreen() {
               t,
               'kadai',
               () =>
-                kadaiAdd({
-                  title: t.title,
-                  due: t.due || '',
-                  est: t.est != null ? String(t.est) : '',
-                  date: t.date || '',
-                }),
+                runMutation(
+                  'kadaiAdd',
+                  {
+                    title: t.title,
+                    due: t.due || '',
+                    est: t.est != null ? String(t.est) : '',
+                    date: t.date || '',
+                  },
+                  '課題の追加'
+                ),
               '課題を追加しました'
             )
           }
@@ -572,11 +760,15 @@ export default function KadaiScreen() {
               t,
               'tasks',
               () =>
-                freetaskAdd({
-                  title: t.title,
-                  date: t.date || '',
-                  est: t.est != null ? String(t.est) : '',
-                }),
+                runMutation(
+                  'freetaskAdd',
+                  {
+                    title: t.title,
+                    date: t.date || '',
+                    est: t.est != null ? String(t.est) : '',
+                  },
+                  'フリータスクの追加'
+                ),
               'フリータスクを追加しました'
             )
           }
@@ -648,12 +840,20 @@ function KadaiAddPopup({
     }
     setBusy(true);
     try {
-      await kadaiAdd({ title: title.trim(), due, est, date });
+      const r = await runMutation(
+        'kadaiAdd',
+        { title: title.trim(), due, est, date },
+        '課題の追加'
+      );
       setTitle('');
       setDue('');
       setEst('');
       setDate('');
-      onDone('課題を追加しました');
+      onDone(
+        r.status === 'queued'
+          ? 'オフラインのため、接続が戻ったら送信します'
+          : '課題を追加しました'
+      );
     } catch {
       onDone('追加に失敗しました');
     }
@@ -746,10 +946,18 @@ function FreeAddPopup({
     }
     setBusy(true);
     try {
-      await freetaskAdd({ title: title.trim(), date, est });
+      const r = await runMutation(
+        'freetaskAdd',
+        { title: title.trim(), date, est },
+        'フリータスクの追加'
+      );
       setTitle('');
       setEst('');
-      onDone('フリータスクを追加しました');
+      onDone(
+        r.status === 'queued'
+          ? 'オフラインのため、接続が戻ったら送信します'
+          : 'フリータスクを追加しました'
+      );
     } catch {
       onDone('追加に失敗しました');
     }

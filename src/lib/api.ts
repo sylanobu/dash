@@ -55,6 +55,8 @@ export interface DashRecord {
   memo: string;
   materialId: string | null;
   material: string;
+  /** 記録自身の科目（Phase 33。未設定は ""） */
+  subject: string;
 }
 
 export interface DashData {
@@ -100,7 +102,9 @@ export interface CalEvent {
 
 export interface CalResponse {
   events: CalEvent[];
-  calendars: { name: string; href: string; color: string }[];
+  /** shared = 本人が所有していない共有カレンダー（Worker が href 形式で判定。
+   * 古いキャッシュ応答では欠けることがあり、その場合は prefs 側で href から補う） */
+  calendars: { name: string; href: string; color: string; shared?: boolean }[];
 }
 
 // ---------- クライアント ----------
@@ -165,15 +169,20 @@ export function toggleTask(id: string, done: boolean): Promise<any> {
   return post('/api/toggle', { id, done });
 }
 
-export function recordStart(name: string, materialId?: string | null): Promise<any> {
+export function recordStart(
+  name: string,
+  materialId?: string | null,
+  subject?: string | null
+): Promise<any> {
   return post('/api/record/start', {
     name,
     ...(materialId ? { materialId } : {}),
+    ...(subject ? { subject } : {}),
   });
 }
 
-export function recordStop(id: string): Promise<any> {
-  return post('/api/record/stop', { id });
+export function recordStop(id: string, subject?: string | null): Promise<any> {
+  return post('/api/record/stop', { id, ...(subject ? { subject } : {}) });
 }
 
 /** Web 版 moveEvent と同じペイロードで予定を移動する */
@@ -219,7 +228,23 @@ export function fetchStats(): Promise<StatsResponse> {
   return get('/api/stats') as Promise<StatsResponse>;
 }
 
-/** 学習記録DB（学校提出用・1日1行）の1日分。DB 由来の欄だけを持つ */
+/** タイマー記録1件分（学習記録表「1日の記録」帯の素材） */
+export interface RecordSheetSession {
+  /** 開始（ISO・JST） */
+  start: string;
+  /** 終了（ISO・JST）。計測中は null */
+  end: string | null;
+  /** 教材名（未判定なら空） */
+  mat: string;
+  /** 記録名＝内容（タスク名など）。帯のラベルは「教材 | 内容」で組み立てる */
+  name?: string;
+  /** 科目（Phase 40: 帯バーの色分け用）。Worker が月間表と同じ規則
+   * （記録自身の科目 → 教材の科目）で解決した5バケット
+   * （英語・数学・国語・日本史・その他）。課題・未判定は null */
+  subject?: string | null;
+}
+
+/** 学習記録DB（学校提出用・1日1行）の1日分。DB 由来の欄＋セッションを持つ */
 export interface RecordSheetDay {
   date: string;
   dow: string;
@@ -229,15 +254,47 @@ export interface RecordSheetDay {
   timeline: string;
   hours: number | null;
   reflection: string;
+  /** 自己評価（○△×、Phase 26）。この値がある場合のみシートにマークが
+   * 出る。自動判定フォールバックは廃止（ユーザー決定 2026-12-05） */
+  eval?: string;
   wake: string;
   sleep: string;
   memo: string;
+  /** その日（AM2:00〜翌AM2:00）に帰属するタイマー記録 */
+  sessions?: RecordSheetSession[];
+  /** 帯の背景スパン（計画カレンダー＝生活カレンダーの全イベント。
+   * Worker が帯窓と重なる日ごとに返す。クライアント側で軸座標へ変換） */
+  lifeSpans?: RecordSheetLifeSpan[];
+}
+
+export interface RecordSheetLifeSpan {
+  start: string;
+  end: string;
+  title: string;
+  /** 睡眠スパンか（Worker がタイトル「睡眠」で判定して付ける） */
+  sleep?: boolean;
+}
+
+/** 週間記録DBの1週分（週様式の目標・目標学習時間・★1週間の振り返りの源） */
+export interface RecordSheetWeek {
+  /** 週開始日（月曜・YYYY-MM-DD） */
+  monday: string;
+  goal: string;
+  targetHours: number | null;
+  reflection: string;
+  /** 週の自己評価（○△×、Phase 26）。"" = 未設定（マークは出ない。
+   * 自動判定フォールバックは廃止 — ユーザー決定 2026-12-05） */
+  eval?: string;
 }
 
 export interface RecordSheetResponse {
   from: string;
   to: string;
   days: RecordSheetDay[];
+  /** その週（from の属する週）の週間記録。行が無い・読めない場合は null */
+  week?: RecordSheetWeek | null;
+  /** 週間記録DBを読めなかった理由（week が null のときだけ付く） */
+  weekError?: string;
   /** 学習記録DBを読めなかった（欄は空で返る） */
   unavailable?: boolean;
 }
@@ -249,6 +306,118 @@ export function fetchRecordSheet(
   return get(
     `/api/record-sheet?from=${from}&to=${to}`
   ) as Promise<RecordSheetResponse>;
+}
+
+/** 週間記録（目標・目標学習時間・週の振り返り）を保存する（Phase 24）。
+ * 渡したフィールドだけを更新し、保存後の週データをそのまま返す */
+export function saveSheetWeek(body: {
+  monday: string;
+  goal?: string;
+  targetHours?: number | null;
+  reflection?: string;
+  /** 週の自己評価（Phase 26）。null = クリア、未指定 = 触れない */
+  eval?: string | null;
+}): Promise<{ ok: boolean; week: RecordSheetWeek | null }> {
+  return post('/api/record-sheet/week', body) as Promise<{
+    ok: boolean;
+    week: RecordSheetWeek | null;
+  }>;
+}
+
+/** 日次振り返りメモを保存する（Phase 24）。
+ * Phase 26: 自己評価 eval も一緒に保存できる（null = クリア、未指定 = 触れない） */
+export function saveSheetMemo(body: {
+  date: string;
+  memo: string;
+  eval?: string | null;
+}): Promise<{ ok: boolean }> {
+  return post('/api/record-sheet/memo', body) as Promise<{ ok: boolean }>;
+}
+
+/** 月間学習計画表の1行（Phase 27）。実績・達成率は Worker が記録DBから
+ * 計算した値（保存されない）。計画行が無い（週×科目）の実績は
+ * supplementary=true の表示専用行として返る（id は null、編集不可） */
+export interface MonthlySheetRow {
+  id: string | null;
+  /** 第1週〜第5週 */
+  week: string;
+  /** 日付範囲の開始（月曜・YYYY-MM-DD） */
+  start: string;
+  /** 日付範囲の終了（日曜・YYYY-MM-DD） */
+  end: string;
+  subject: string;
+  content: string;
+  targetHours: number | null;
+  actualHours: number;
+  /** 達成率（%。目標が無い行は null） */
+  rate: number | null;
+  /** 行の振り返り（月間記録DBに保存される） */
+  reflection: string;
+  supplementary: boolean;
+}
+
+/** 週ごとの「その他（課題・未判定）」欄（Phase 32）。科目を解決できない
+ * セッション（課題・教材未判定）の実績で、計画行は無いため実績のみ */
+export interface MonthlyOtherWeek {
+  /** 第1週〜第5週 */
+  week: string;
+  /** 日付範囲の開始（月曜・YYYY-MM-DD） */
+  start: string;
+  /** 日付範囲の終了（日曜・YYYY-MM-DD） */
+  end: string;
+  /** 課題・未判定セッションの合計分数 */
+  otherMin: number;
+  /** otherMin を時間に直した表示値 */
+  otherHours: number;
+}
+
+export interface MonthlySheetResponse {
+  ym: string;
+  /** 月間目標（月間記録DBの保存値。無ければ空） */
+  goal: string;
+  rows: MonthlySheetRow[];
+  totals: { targetHours: number; actualHours: number; rate: number | null };
+  /** 課題・未判定セッションの月間合計分数（その他欄の合計。月間合計の実績に含まれる） */
+  otherMin: number;
+  /** 週ごとのその他欄（otherMin が 0 の週も含む全週分） */
+  otherWeeks: MonthlyOtherWeek[];
+  error?: string;
+}
+
+export function fetchMonthlySheet(ym: string): Promise<MonthlySheetResponse> {
+  return get(`/api/monthly-sheet?ym=${ym}`) as Promise<MonthlySheetResponse>;
+}
+
+/** 計画行を編集する（Phase 27）。渡したフィールドだけを更新し、
+ * 保存後の行とシート全体を返す。行の追加・削除や週/科目/日付範囲の
+ * 変更はアプリでは行わない（月次 cron と Notion の担当） */
+export function saveMonthlyRow(body: {
+  id: string;
+  content?: string;
+  targetHours?: number | null;
+  reflection?: string;
+}): Promise<{
+  ok: boolean;
+  row: MonthlySheetRow | null;
+  sheet: MonthlySheetResponse | null;
+}> {
+  return post('/api/monthly-sheet/row', body) as Promise<{
+    ok: boolean;
+    row: MonthlySheetRow | null;
+    sheet: MonthlySheetResponse | null;
+  }>;
+}
+
+/** 月間目標を保存する（Phase 27、月間記録DBへ upsert） */
+export function saveMonthlyGoal(body: {
+  ym: string;
+  goal: string;
+}): Promise<{ ok: boolean; ym: string; goal: string }> {
+  return post('/api/monthly-sheet/goal', body) as Promise<{
+    ok: boolean;
+    ym: string;
+    goal: string;
+  }>;
 }
 
 export function kadaiAdd(body: {
@@ -282,6 +451,8 @@ export function recordUpdate(body: {
   start: string;
   end: string;
   memo: string;
+  /** Phase 33: 科目（undefined = 変更しない、null/"" = クリア） */
+  subject?: string | null;
 }): Promise<any> {
   return post('/api/record/update', body);
 }

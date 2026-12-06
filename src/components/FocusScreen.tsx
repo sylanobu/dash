@@ -22,6 +22,7 @@ import { SHEET_SPRING } from '../lib/anim';
 import { fmtDateJa, fmtTime } from '../lib/date';
 import { C, FONT, common } from '../lib/theme';
 import { Input, PickerField } from './fields';
+import { SubjectChips } from './SubjectChips';
 import { Elapsed, LiveDot, overdueMetaParts, taskMetaParts } from './HomeScreen';
 import { ScaleBtn, TaskRow, XIcon } from './ui';
 
@@ -45,7 +46,7 @@ export default function FocusScreen({
   data: DashData;
   onExit: () => void;
   onToggle: (t: DashTask) => void;
-  onStart: (name: string, materialId?: string | null) => void;
+  onStart: (name: string, materialId?: string | null, material?: string, subject?: string) => void;
   onStartTask: (t: DashTask) => void;
   onStop: () => void;
   onEditTask: (t: DashTask) => void;
@@ -56,6 +57,8 @@ export default function FocusScreen({
   const [mounted, setMounted] = useState(visible);
   const [sel, setSel] = useState('');
   const [freeName, setFreeName] = useState('');
+  // Phase 33: フリー開始で選ぶ科目（ホームのタイマーカードと同じ）
+  const [freeSubject, setFreeSubject] = useState('');
   const [sheetOpen, setSheetOpen] = useState(false);
   const [btnCenter, setBtnCenter] = useState<{ x: number; y: number } | null>(null);
   const op = useSharedValue(0);
@@ -167,8 +170,16 @@ export default function FocusScreen({
                   style={{ marginTop: 12 }}
                   value={freeName}
                   onChangeText={setFreeName}
-                  placeholder="やったことを自由入力（未選択のとき）"
+                  placeholder="内容を自由入力"
                 />
+                {!sel && (
+                  <View style={{ marginTop: 12 }}>
+                    <Text style={styles.subjLabel}>科目（任意）</Text>
+                    <View style={{ marginTop: 6 }}>
+                      <SubjectChips value={freeSubject} onChange={setFreeSubject} />
+                    </View>
+                  </View>
+                )}
                 <ScaleBtn
                   style={{ marginTop: 12 }}
                   onPress={() => {
@@ -177,9 +188,15 @@ export default function FocusScreen({
                     const task = sel
                       ? data.todayTasks.find((t) => t.title === sel)
                       : null;
-                    onStart(name, task?.materialId);
+                    onStart(
+                      name,
+                      task?.materialId,
+                      task?.material,
+                      task ? undefined : freeSubject || undefined
+                    );
                     setSel('');
                     setFreeName('');
+                    setFreeSubject('');
                   }}
                 >
                   <View style={styles.startBtn}>
@@ -446,6 +463,15 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   idleBox: { alignItems: 'center', width: '100%' },
+  // Phase 33: フリー開始の科目チップ上の小ラベル
+  subjLabel: {
+    fontFamily: FONT,
+    fontSize: 12,
+    fontWeight: '500',
+    color: C.slate,
+    letterSpacing: 0.48,
+    textAlign: 'left',
+  },
   idleForm: { width: '92%', maxWidth: 520 },
   startBtn: {
     minHeight: 52,
