@@ -23,6 +23,7 @@ import {
   requestNotifyPermission,
   useMorningNotifyState,
 } from '../lib/morningNotify';
+import { syncWidgetNow } from '../lib/widgetSync';
 import {
   discardItem,
   retryFailed,
@@ -105,6 +106,8 @@ export default function SettingsScreen() {
   const calSource = useCalSource();
   const morningOn = usePref('morningNotify');
   const notifyState = useMorningNotifyState();
+  // Phase 45: アイコンバッジ（今日の残りタスク数）
+  const badgeOn = usePref('badge');
   const queue = useOfflineQueue();
   const pendingItems = queue.filter((i) => i.status === 'pending');
   const failedItems = queue.filter((i) => i.status === 'failed');
@@ -146,6 +149,19 @@ export default function SettingsScreen() {
       }
     }
     await refreshMorningNotification();
+  };
+
+  const onBadgeToggle = async (v: boolean) => {
+    setPref('badge', v);
+    if (v) {
+      const p = await requestNotifyPermission();
+      if (p === 'denied') {
+        flash('通知の許可が必要です。iOS の設定から許可してください');
+      } else if (p === 'unavailable') {
+        flash('この環境ではバッジは使えません');
+      }
+    }
+    await syncWidgetNow();
   };
 
   const doFlushQueue = async () => {
@@ -331,6 +347,16 @@ export default function SettingsScreen() {
                   : notifyState.nextFireAt
                     ? `次回は ${fmtFireAt(notifyState.nextFireAt)} に通知します。`
                     : '毎朝 7:00 に、その日のタスク件数と目安時間を通知します。'}
+          </Text>
+          <View style={{ marginTop: 14 }}>
+            <SwitchRow
+              label="バッジ表示"
+              value={badgeOn}
+              onChange={(v) => void onBadgeToggle(v)}
+            />
+          </View>
+          <Text style={[styles.note, { marginTop: 10 }]}>
+            アプリのアイコンに今日の残りタスク数を表示します。ウィジェットはホーム画面を長押し→「＋」から追加できます。学習タイマーを開始するとロック画面に経過時間が出ます（アプリ版のみ）。
           </Text>
         </View>
 

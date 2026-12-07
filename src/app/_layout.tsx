@@ -16,6 +16,7 @@ import { loadCalendarVisibility, loadPrefs } from '../lib/prefs';
 import { flushOfflineQueue } from '../lib/resync';
 import { C } from '../lib/theme';
 import { getOpenRecord, setOpenRecordLocal } from '../lib/timerStore';
+import { initWidgetSync, syncWidgetNow } from '../lib/widgetSync';
 
 function Gate() {
   const { token, ready } = useAuth();
@@ -41,11 +42,14 @@ function Gate() {
       await flushOfflineQueue();
       await ensureMorningNotifyPermissionOnce();
       await refreshMorningNotification();
+      // Phase 45: ウィジェット／バッジ／Live Activity を最新化する
+      await syncWidgetNow();
     })();
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
         void flushOfflineQueue();
         void refreshMorningNotification();
+        void syncWidgetNow();
       }
     });
     const timer = setInterval(() => {
@@ -85,6 +89,8 @@ export default function RootLayout() {
   useEffect(() => {
     // Phase 44: 朝の通知のハンドラを早めに付ける
     installNotificationHandler();
+    // Phase 45: タイマー変化へのウィジェット追従を開始する
+    initWidgetSync();
     void (async () => {
       // ハプティクス/サウンド設定の読み込み（既定 ON、読めたら反映）
       await loadPrefs();

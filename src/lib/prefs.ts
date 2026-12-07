@@ -9,7 +9,7 @@ import { useSyncExternalStore } from 'react';
 // Phase 18: 終了サウンド廃止に伴い 'sound' キーを削除。端末に残る
 // pref_sound の保存値は未使用のまま無害に放置される。
 
-export type PrefKey = 'haptics' | 'eventKit' | 'morningNotify';
+export type PrefKey = 'haptics' | 'eventKit' | 'morningNotify' | 'badge';
 
 const STORE_KEYS: Record<PrefKey, string> = {
   haptics: 'pref_haptics',
@@ -17,12 +17,15 @@ const STORE_KEYS: Record<PrefKey, string> = {
   eventKit: 'pref_eventkit',
   // Phase 44: 朝の通知（ローカル通知）。既定 ON
   morningNotify: 'pref_morning_notify',
+  // Phase 45: アイコンバッジ（今日の残りタスク数）。既定 ON
+  badge: 'pref_badge',
 };
 
 let cache: Record<PrefKey, boolean> = {
   haptics: true,
   eventKit: false,
   morningNotify: true,
+  badge: true,
 };
 const listeners = new Set<() => void>();
 

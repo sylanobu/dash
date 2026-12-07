@@ -54,6 +54,11 @@ export function useOpenRecord(): DashRecord | null {
   );
 }
 
+/** Phase 45: ウィジェット同期などが計測中記録の変化を購読するための窓口 */
+export function subscribeOpenRecord(cb: () => void): () => void {
+  return subscribe(cb);
+}
+
 /** 初回同期が済んでいるか（未同期の間は画面側の data.openRecord を使う） */
 export function useTimerSynced(): boolean {
   return useSyncExternalStore(

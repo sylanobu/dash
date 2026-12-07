@@ -38,6 +38,7 @@ import {
 } from '../lib/timerStore';
 import { hapticSelection } from '../lib/haptics';
 import { requestResync, useResyncHandler } from '../lib/resync';
+import { noteDashData } from '../lib/widgetSync';
 import { C, FONT, common } from '../lib/theme';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
 import { TaskEditPopup } from './EditPopups';
@@ -95,6 +96,11 @@ export default function KadaiScreen() {
   const [toast, flash] = useFlash();
   const [addOpen, setAddOpen] = useState(false);
   const [editTask, setEditTask] = useState<DashTask | null>(null);
+
+  // Phase 45: ウィジェット／バッジ／Live Activity へ最新データを渡す
+  useEffect(() => {
+    if (data) noteDashData(data);
+  }, [data]);
 
   const loadData = useCallback(async (): Promise<boolean> => {
     try {

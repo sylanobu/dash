@@ -8,6 +8,7 @@ import React, {
 import { loginWithPassword, setApiToken } from './api';
 import { setCalUnauthorizedHandler } from './calStore';
 import { clearToken, loadToken, saveToken } from './storage';
+import { clearWidgetSnapshot } from './widgetSync';
 
 interface AuthState {
   token: string | null;
@@ -46,6 +47,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    // Phase 45: ウィジェット／バッジ／Live Activity に残りタスクを残さない
+    await clearWidgetSnapshot();
     await clearToken();
     setApiToken(null);
     setToken(null);

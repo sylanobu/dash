@@ -44,6 +44,7 @@ import {
 } from '../lib/timerStore';
 import { hapticLight, hapticSelection, hapticSuccess } from '../lib/haptics';
 import { requestResync, useResyncHandler } from '../lib/resync';
+import { noteDashData } from '../lib/widgetSync';
 import { C, FONT, common } from '../lib/theme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
@@ -164,6 +165,11 @@ export default function HomeScreen() {
   // 計測中セッションは全画面共通の単一ストアから読む（Phase 7）
   const open = useOpenRecord();
   const startPromiseRef = React.useRef<Promise<void> | null>(null);
+
+  // Phase 45: ウィジェット／バッジ／Live Activity へ最新データを渡す
+  useEffect(() => {
+    if (data) noteDashData(data);
+  }, [data]);
 
   const load = useCallback(async (): Promise<boolean> => {
     try {
