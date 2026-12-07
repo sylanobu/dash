@@ -113,6 +113,11 @@ export function setApiToken(t: string | null) {
   token = t;
 }
 
+/** Phase 46: ウィジェット拡張へ認証を共有するために現在のトークンを返す */
+export function getApiToken(): string | null {
+  return token;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {

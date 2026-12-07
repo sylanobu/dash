@@ -7,5 +7,6 @@ struct DashWidgetBundle: WidgetBundle {
     DashTasksWidget()
     TimerLiveActivityWidget()
     DashControlWidget()
+    DashTimerControlWidget()
   }
 }

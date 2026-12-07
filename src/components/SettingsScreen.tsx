@@ -23,7 +23,12 @@ import {
   requestNotifyPermission,
   useMorningNotifyState,
 } from '../lib/morningNotify';
-import { syncWidgetNow } from '../lib/widgetSync';
+import {
+  BadgePermissionState,
+  ensureBadgePermission,
+  getBadgePermissionState,
+  syncWidgetNow,
+} from '../lib/widgetSync';
 import {
   discardItem,
   retryFailed,
@@ -108,6 +113,8 @@ export default function SettingsScreen() {
   const notifyState = useMorningNotifyState();
   // Phase 45: アイコンバッジ（今日の残りタスク数）
   const badgeOn = usePref('badge');
+  // Phase 46: バッジ許可の状態（iOS 設定でバッジだけオフ等を案内する）
+  const [badgeState, setBadgeState] = useState<BadgePermissionState>('unavailable');
   const queue = useOfflineQueue();
   const pendingItems = queue.filter((i) => i.status === 'pending');
   const failedItems = queue.filter((i) => i.status === 'failed');
@@ -117,6 +124,7 @@ export default function SettingsScreen() {
     void initCalendarSource();
     void getNotifyPermission();
     void refreshMorningNotification();
+    void getBadgePermissionState().then(setBadgeState);
   }, []);
 
   const onEventKitToggle = async (v: boolean) => {
@@ -154,14 +162,18 @@ export default function SettingsScreen() {
   const onBadgeToggle = async (v: boolean) => {
     setPref('badge', v);
     if (v) {
-      const p = await requestNotifyPermission();
-      if (p === 'denied') {
+      const st = await ensureBadgePermission();
+      setBadgeState(st);
+      if (st === 'denied') {
         flash('通知の許可が必要です。iOS の設定から許可してください');
-      } else if (p === 'unavailable') {
+      } else if (st === 'badgeOff') {
+        flash('iOS の設定でバッジがオフになっています');
+      } else if (st === 'unavailable') {
         flash('この環境ではバッジは使えません');
       }
     }
     await syncWidgetNow();
+    setBadgeState(await getBadgePermissionState());
   };
 
   const doFlushQueue = async () => {
@@ -356,7 +368,14 @@ export default function SettingsScreen() {
             />
           </View>
           <Text style={[styles.note, { marginTop: 10 }]}>
-            アプリのアイコンに今日の残りタスク数を表示します。ウィジェットはホーム画面を長押し→「＋」から追加できます。学習タイマーを開始するとロック画面に経過時間が出ます（アプリ版のみ）。
+            アプリのアイコンに今日の残りタスク数を表示します。ウィジェットはホーム画面を長押し→「＋」から追加でき、チェックでタスク完了、再生ボタンでタイマーを直接開始できます。学習タイマーを開始するとロック画面に経過時間が出ます（アプリ版のみ）。
+            {badgeOn && badgeState === 'denied'
+              ? ' 通知が許可されていないため、バッジは表示されません。iOS の設定→通知→Muse Dash から許可してください。'
+              : badgeOn && badgeState === 'badgeOff'
+                ? ' iOS の設定でバッジがオフになっています。設定→通知→Muse Dash で「バッジ」をオンにしてください。'
+                : badgeOn && badgeState === 'undetermined'
+                  ? ' バッジ表示には通知の許可が必要です。'
+                  : ''}
           </Text>
         </View>
 

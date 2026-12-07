@@ -2,16 +2,39 @@ import ActivityKit
 import ExpoModulesCore
 import Foundation
 
-// Phase 45: タイマー Live Activity のブリッジ。
+// タイマー Live Activity のブリッジ（Phase 45 + Phase 46）。
 // 経過時間はウィジェット側の timerInterval テキストが自動更新するため、
 // ここからの更新は開始・一時停止・再開・終了と進捗数字の変化だけ。
 // プッシュ更新は使わない（ローカル更新のみ）。
+// Phase 46: App Group UserDefaults の読み書き（認証共有・保留アクション）と
+// 既存 Activity の採用判定用アクセサを追加。
 public class DashLiveActivityModule: Module {
   public func definition() -> ModuleDefinition {
     Name("DashLiveActivity")
 
     Function("getResolvedAppGroupID") { () -> String in
       AppGroupResolver.resolvedID()
+    }
+
+    Function("getAppGroupValue") { (key: String) -> String? in
+      for id in AppGroupResolver.candidateIDs() {
+        if let value = UserDefaults(suiteName: id)?.string(forKey: key) {
+          return value
+        }
+      }
+      return nil
+    }
+
+    Function("setAppGroupValue") { (key: String, value: String) in
+      for id in AppGroupResolver.candidateIDs() {
+        UserDefaults(suiteName: id)?.set(value, forKey: key)
+      }
+    }
+
+    Function("removeAppGroupValue") { (key: String) in
+      for id in AppGroupResolver.candidateIDs() {
+        UserDefaults(suiteName: id)?.removeObject(forKey: key)
+      }
     }
 
     Function("areLiveActivitiesEnabled") { () -> Bool in
@@ -22,13 +45,22 @@ public class DashLiveActivityModule: Module {
       Activity<TimerActivityAttributes>.activities.count
     }
 
+    Function("getTimerActivityMaterial") { () -> String in
+      Activity<TimerActivityAttributes>.activities.first?.attributes.materialName ?? ""
+    }
+
+    Function("getTimerActivityStartEpochMs") { () -> Double in
+      Activity<TimerActivityAttributes>.activities.first?.content.state.startEpochMs ?? 0
+    }
+
     AsyncFunction("startTimerActivity") { (
       materialName: String,
       startEpochMs: Double,
       accumulatedSeconds: Double,
       remainingCount: Int,
       doneMinutes: Int,
-      totalMinutes: Int
+      totalMinutes: Int,
+      taskId: String
     ) -> String? in
       guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
       // 重複防止: 既存のタイマー Activity はすべて終了してから開始する
@@ -42,7 +74,8 @@ public class DashLiveActivityModule: Module {
         accumulatedSeconds: accumulatedSeconds,
         remainingCount: remainingCount,
         doneMinutes: doneMinutes,
-        totalMinutes: totalMinutes
+        totalMinutes: totalMinutes,
+        taskId: taskId.isEmpty ? nil : taskId
       )
       do {
         let activity = try Activity.request(
@@ -62,7 +95,8 @@ public class DashLiveActivityModule: Module {
       accumulatedSeconds: Double,
       remainingCount: Int,
       doneMinutes: Int,
-      totalMinutes: Int
+      totalMinutes: Int,
+      taskId: String
     ) -> Bool in
       guard let activity = Activity<TimerActivityAttributes>.activities.first else {
         return false
@@ -73,7 +107,8 @@ public class DashLiveActivityModule: Module {
         accumulatedSeconds: accumulatedSeconds,
         remainingCount: remainingCount,
         doneMinutes: doneMinutes,
-        totalMinutes: totalMinutes
+        totalMinutes: totalMinutes,
+        taskId: taskId.isEmpty ? nil : taskId
       )
       await activity.update(ActivityContent(state: state, staleDate: nil))
       return true

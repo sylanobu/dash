@@ -5,10 +5,21 @@ class DashLiveActivityModule extends NativeModule {
   getResolvedAppGroupID(): string {
     return 'group.work.shirakatahidenobu.musedash';
   }
+  getAppGroupValue(): string | null {
+    return null;
+  }
+  setAppGroupValue(): void {}
+  removeAppGroupValue(): void {}
   areLiveActivitiesEnabled(): boolean {
     return false;
   }
   getTimerActivityCount(): number {
+    return 0;
+  }
+  getTimerActivityMaterial(): string {
+    return '';
+  }
+  getTimerActivityStartEpochMs(): number {
     return 0;
   }
   async startTimerActivity(): Promise<string | null> {

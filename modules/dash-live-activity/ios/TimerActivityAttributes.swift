@@ -14,6 +14,8 @@ struct TimerActivityAttributes: ActivityAttributes {
     var remainingCount: Int
     var doneMinutes: Int
     var totalMinutes: Int
+    /// Phase 46: タスク開始タイマーのタスク ID（「完了」ボタン表示用。無ければ nil）
+    var taskId: String?
 
     /// 経過表示の起点（一時停止分を差し引いた実効開始時刻）
     var effectiveStart: Date {

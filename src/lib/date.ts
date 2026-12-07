@@ -18,7 +18,12 @@ export function todayJst(): string {
 
 /** 現在時刻を JST の ISO 文字列（+09:00 付き）で返す。楽観表示用の一時記録などに使う */
 export function nowIsoJst(): string {
-  const d = new Date(Date.now() + 9 * 3600 * 1000);
+  return isoJstFromEpochMs(Date.now());
+}
+
+/** epoch ms を JST の ISO 文字列（+09:00 付き）へ変換する（Phase 46: ウィジェット操作の実時刻復元用） */
+export function isoJstFromEpochMs(ms: number): string {
+  const d = new Date(ms + 9 * 3600 * 1000);
   return (
     `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}` +
     `T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}+09:00`

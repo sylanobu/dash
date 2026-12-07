@@ -1,9 +1,14 @@
+import AppIntents
 import SwiftUI
 import WidgetKit
 
-// Phase 45: 今日のタスクウィジェット（ホーム画面 + ロック画面）。
+// 今日のタスクウィジェット（ホーム画面 + ロック画面）。Phase 45 + Phase 46。
 // データはアプリが App Group へ書いたスナップショット。日付が今日（JST）と
 // 違う場合は古い数字を出さず「アプリを開いて更新」を表示する。
+// Phase 46: ホーム画面ではチェックでタスク完了、再生ボタンでタイマー開始、
+// 停止ボタンで終了を直接操作できる。ロック画面は表示専用（タップ領域が
+// 小さく誤操作しやすいため。直接操作はホーム画面・Live Activity・
+// コントロールセンターが担う）。
 
 struct DashEntry: TimelineEntry {
   var date: Date
@@ -131,6 +136,9 @@ private struct SmallView: View {
         Text("目安 \(formatMinutesJa(snap.remainingMinutes))")
           .font(.caption)
           .foregroundStyle(.white.opacity(0.85))
+        if let next = snap.remainingTasks.first {
+          NextTaskRow(snap: snap, task: next)
+        }
       }
       Spacer(minLength: 0)
       if snap.timer.state == "running" {
@@ -140,6 +148,29 @@ private struct SmallView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .widgetURL(URL(string: "musedash://"))
+  }
+}
+
+/// 小ウィジェットの次タスク行（チェックで完了・再生/停止でタイマー操作）
+private struct NextTaskRow: View {
+  var snap: DashSnapshot
+  var task: DashSnapshot.Task
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Button(intent: ToggleTaskIntent(taskID: task.id ?? "", done: true)) {
+        SquareCheck()
+      }
+      .buttonStyle(.plain)
+      .disabled(task.id == nil)
+      .accessibilityLabel("タスクを完了する")
+      Text(task.title)
+        .font(.caption)
+        .foregroundStyle(.white)
+        .lineLimit(1)
+      Spacer(minLength: 2)
+      TimerButton(snap: snap, task: task)
+    }
   }
 }
 
@@ -193,21 +224,7 @@ private struct MediumView: View {
             .foregroundStyle(.white.opacity(0.8))
         } else {
           ForEach(Array(snap.remainingTasks.prefix(4).enumerated()), id: \.offset) { _, task in
-            Link(destination: URL(string: "musedash://kadai")!) {
-              HStack(spacing: 6) {
-                Circle()
-                  .strokeBorder(.white.opacity(0.6), lineWidth: 1.2)
-                  .frame(width: 10, height: 10)
-                Text(task.title)
-                  .font(.caption)
-                  .foregroundStyle(.white)
-                  .lineLimit(1)
-                Spacer(minLength: 4)
-                Text("\(task.est)分")
-                  .font(.caption2)
-                  .foregroundStyle(.white.opacity(0.7))
-              }
-            }
+            TaskRow(snap: snap, task: task)
           }
           if snap.remainingCount > 4 {
             Text("ほか \(snap.remainingCount - 4)件")
@@ -224,7 +241,75 @@ private struct MediumView: View {
   }
 }
 
-// MARK: - ロック画面
+/// 中ウィジェットのタスク行（四角チェック＋タイトルリンク＋再生/停止）
+private struct TaskRow: View {
+  var snap: DashSnapshot
+  var task: DashSnapshot.Task
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Button(intent: ToggleTaskIntent(taskID: task.id ?? "", done: true)) {
+        SquareCheck()
+      }
+      .buttonStyle(.plain)
+      .disabled(task.id == nil)
+      .accessibilityLabel("タスクを完了する")
+      Link(destination: URL(string: "musedash://kadai")!) {
+        HStack(spacing: 6) {
+          Text(task.title)
+            .font(.caption)
+            .foregroundStyle(.white)
+            .lineLimit(1)
+          Spacer(minLength: 4)
+          Text("\(task.est)分")
+            .font(.caption2)
+            .foregroundStyle(.white.opacity(0.7))
+        }
+      }
+      TimerButton(snap: snap, task: task)
+    }
+  }
+}
+
+/// タイマーの再生/停止ボタン（計測中はそのタスクの行に停止だけ出す）
+private struct TimerButton: View {
+  var snap: DashSnapshot
+  var task: DashSnapshot.Task
+
+  var body: some View {
+    if snap.timer.state == "running" {
+      if let taskId = snap.timer.taskId, taskId == task.id {
+        Button(intent: StopTimerIntent()) {
+          Image(systemName: "stop.circle.fill")
+            .font(.body)
+            .foregroundStyle(Color(red: 1.0, green: 0.45, blue: 0.45))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("タイマーを終了する")
+      }
+    } else {
+      Button(intent: StartTimerIntent(taskID: task.id)) {
+        Image(systemName: "play.circle.fill")
+          .font(.body)
+          .foregroundStyle(Color(red: 0.45, green: 0.65, blue: 1.0))
+      }
+      .buttonStyle(.plain)
+      .disabled(task.id == nil)
+      .accessibilityLabel("タイマーを開始する")
+    }
+  }
+}
+
+/// アプリ側と揃えた四角チェックボックス
+private struct SquareCheck: View {
+  var body: some View {
+    RoundedRectangle(cornerRadius: 3)
+      .strokeBorder(.white.opacity(0.75), lineWidth: 1.5)
+      .frame(width: 16, height: 16)
+  }
+}
+
+// MARK: - ロック画面（表示専用）
 
 private struct AccessoryRectangularView: View {
   var snap: DashSnapshot
@@ -328,6 +413,14 @@ private struct TimerLine: View {
         Text(timerInterval: start...start.addingTimeInterval(12 * 3600), countsDown: false)
           .font(.caption2.monospacedDigit())
       }
+      Spacer(minLength: 2)
+      Button(intent: StopTimerIntent()) {
+        Image(systemName: "stop.circle.fill")
+          .font(.caption)
+          .foregroundStyle(Color(red: 1.0, green: 0.45, blue: 0.45))
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("タイマーを終了する")
     }
     .foregroundStyle(.white.opacity(0.9))
   }
