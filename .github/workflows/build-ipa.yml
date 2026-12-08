@@ -16,7 +16,7 @@
 #   with the image default (26.6), which satisfies the SDK 58 minimum.
 #   The exact toolchain used is printed in the log (`xcodebuild -version`).
 # - Scheme/workspace names come from the app name "Muse Dash" in app.json:
-#   workspace ios/MuseDash.xcworkspace, scheme MuseDash. The
+#   workspace ios/app.xcworkspace, scheme app. The
 #   "Show workspace and schemes" step fails loudly if that ever changes.
 #
 # Binary assets: the app icon and splash PNGs are binary files that were not
@@ -122,13 +122,13 @@ jobs:
           pod install
 
       - name: Show workspace and schemes
-        run: xcodebuild -list -workspace ios/MuseDash.xcworkspace
+        run: xcodebuild -list -workspace ios/app.xcworkspace
 
       - name: Build unsigned .app
         run: |
           xcodebuild clean build \
-            -workspace ios/MuseDash.xcworkspace \
-            -scheme MuseDash \
+            -workspace ios/app.xcworkspace \
+            -scheme app \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
