@@ -94,7 +94,9 @@ struct SquareCheckBox: View {
   }
 }
 
-/// マークのみの丸ボタン（▶ ❚❚ ■）。size は見た目、判定は44pt以上
+/// マークのみのボタン（▶ ❚❚ ■）。塗り円は使わず記号だけを描く
+/// （2026-12-09 本人決定）。▶は青、❚❚■は墨色（黒地では白）。
+/// size はタップ領域の基準寸法で、記号はその中で適度な大きさにする。
 struct MarkButton: View {
   enum Mark {
     case play, pause, stop
@@ -108,33 +110,25 @@ struct MarkButton: View {
   }
 
   var mark: Mark
-  var size: CGFloat = 26
-  var filled: Bool = true
+  var size: CGFloat = 24
   /// タップ判定の高さ（行内では行高に収める）
   var hitHeight: CGFloat = 44
   /// タップ判定の幅（小ウィジェット等、幅が足りない場所では見た目幅に寄せる）
   var hitWidth: CGFloat = 44
-  /// 黒地（Dynamic Island 展開）では ❚❚■ を白の半透明円にする
+  /// 黒地（Dynamic Island 展開）では記号を白にする
   var onDark: Bool = false
 
   var body: some View {
-    ZStack {
-      if filled {
-        Circle()
-          .fill(circleFill)
-          .frame(width: size, height: size)
-      }
-      Image(systemName: mark.systemName)
-        .font(.system(size: size * 0.40, weight: .semibold))
-        .foregroundStyle(filled ? Color.white : DashColor.blue)
-    }
-    .frame(width: max(hitWidth, size), height: max(size, hitHeight))
-    .contentShape(Rectangle())
+    Image(systemName: mark.systemName)
+      .font(.system(size: size * 0.62, weight: .semibold))
+      .foregroundStyle(symbolColor)
+      .frame(width: max(hitWidth, size), height: max(size, hitHeight))
+      .contentShape(Rectangle())
   }
 
-  private var circleFill: Color {
+  private var symbolColor: Color {
     if mark == .play { return DashColor.blue }
-    return onDark ? Color.white.opacity(0.22) : DashColor.ink
+    return onDark ? Color.white : DashColor.ink
   }
 }
 
