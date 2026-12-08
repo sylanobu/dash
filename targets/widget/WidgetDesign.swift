@@ -283,6 +283,7 @@ struct TaskTimerControl: View {
 struct TimerControlPair: View {
   var timer: DashSnapshot.Timer
   var size: CGFloat = 32
+  var hitHeight: CGFloat = 44
 
   var body: some View {
     HStack(spacing: 4) {
