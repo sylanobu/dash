@@ -87,14 +87,14 @@ enum DashBackgroundCheck {
   static func submitRequests() {
     guard isEnabled() else { return }
     let scheduler = BGTaskScheduler.shared
-    scheduler.cancelTaskRequest(withIdentifier: refreshIdentifier)
+    scheduler.cancel(taskRequestWithIdentifier: refreshIdentifier)
     let refresh = BGAppRefreshTaskRequest(identifier: refreshIdentifier)
     refresh.earliestBeginDate = Date().addingTimeInterval(
       TimeInterval(intervalMinutes() * 60)
     )
     try? scheduler.submit(refresh)
 
-    scheduler.cancelTaskRequest(withIdentifier: processingIdentifier)
+    scheduler.cancel(taskRequestWithIdentifier: processingIdentifier)
     let processing = BGProcessingTaskRequest(identifier: processingIdentifier)
     processing.earliestBeginDate = nextTwoAmJst()
     processing.requiresNetworkConnectivity = true
@@ -103,8 +103,8 @@ enum DashBackgroundCheck {
   }
 
   static func cancelRequests() {
-    BGTaskScheduler.shared.cancelTaskRequest(withIdentifier: refreshIdentifier)
-    BGTaskScheduler.shared.cancelTaskRequest(withIdentifier: processingIdentifier)
+    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: refreshIdentifier)
+    BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: processingIdentifier)
   }
 
   private static func handle(task: BGTask) {
