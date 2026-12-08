@@ -43,6 +43,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: work.shirakatahidenobu.musedash.preview.tests
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/PreviewApp.app/PreviewApp
         BUNDLE_LOADER: $(TEST_HOST)
+        GENERATE_INFOPLIST_FILE: "YES"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
 schemes:
   WidgetPreviews:
     build:
