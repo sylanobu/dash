@@ -360,13 +360,16 @@ struct DashStaleView: View {
   }
 }
 
-/// 完了リストの下部をフェードのみで溶かす表示（ぼかし層なし。
+/// 完了リストの下部を溶かす表示。既定はフェードのみ（ぼかし層なし。
 /// 2026-12-09 本人決定）。遷移は3行目の下3分の1から30ptかけて
-/// 透明へ落とす。
+/// 透明へ落とす。blur=true のときは教わったぼかし方式（半径3.5pt、
+/// 鮮明層とぼかし層の両方が透明へ溶けるクロスフェード、ぼかし層は
+/// 左10pt・右6ptはみ出し）を使う（タスク大・計測中のカード用）。
 struct DissolvingList<Row: View>: View {
   var rows: [DashSnapshot.RecentCompleted]
   var rowHeight: CGFloat = 26
   var maxRows: Int = 4
+  var blur: Bool = false
   @ViewBuilder var row: (DashSnapshot.RecentCompleted) -> Row
 
   private var shownCount: Int { min(maxRows, rows.count) }
@@ -379,17 +382,49 @@ struct DissolvingList<Row: View>: View {
       : total * 0.6
     let startLoc = min(1, fadeStart / total)
     let endLoc = min(1, (fadeStart + 30) / total)
-    list
+    if blur {
+      ZStack(alignment: .topLeading) {
+        list.mask(sharpGradient(startLoc: startLoc, endLoc: endLoc))
+        blurredLayer(startLoc: startLoc, endLoc: endLoc)
+      }
+    } else {
+      list.mask(sharpGradient(startLoc: startLoc, endLoc: endLoc))
+    }
+  }
+
+  private func sharpGradient(startLoc: CGFloat, endLoc: CGFloat) -> LinearGradient {
+    LinearGradient(
+      stops: [
+        .init(color: .black, location: 0),
+        .init(color: .black, location: startLoc),
+        .init(color: .clear, location: endLoc),
+      ],
+      startPoint: .top, endPoint: .bottom
+    )
+  }
+
+  /// ぼかし層: 左10pt・右6ptはみ出させ、鮮明層と入れ替わるよう
+  /// 遷移区間で不透明になり、下端では透明へ溶ける
+  private func blurredLayer(startLoc: CGFloat, endLoc: CGFloat) -> some View {
+    let midLoc = startLoc + (endLoc - startLoc) / 2
+    return list
+      .padding(.leading, 10)
+      .padding(.trailing, 6)
+      .compositingGroup()
+      .blur(radius: 3.5)
       .mask(
         LinearGradient(
           stops: [
-            .init(color: .black, location: 0),
-            .init(color: .black, location: startLoc),
+            .init(color: .clear, location: 0),
+            .init(color: .clear, location: startLoc),
+            .init(color: .black, location: midLoc),
             .init(color: .clear, location: endLoc),
           ],
           startPoint: .top, endPoint: .bottom
         )
       )
+      .padding(.leading, -10)
+      .padding(.trailing, -6)
   }
 
   private var list: some View {

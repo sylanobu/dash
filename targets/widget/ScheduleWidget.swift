@@ -561,58 +561,57 @@ struct ScheduleLargeView: View {
   /// 行24ptで11行分を埋める（予定中と同じ密度。大きな空白は作らない）。
   /// 今日の行→「明日」ラベル＋明日の行→「明後日」ラベル＋明後日の行。
   /// 終日は最大3行。ラベルは終了列の右端に置く。
+  private enum DisplayItem {
+    case event(DashSnapshot.Event, dimmed: Bool)
+    case label(String)
+  }
+
+  private var displayItems: [DisplayItem] {
+    let capacity = 11
+    var items: [DisplayItem] = []
+    func appendPeek(_ rows: [DashSnapshot.Event], label: String) {
+      let slots = capacity - items.count
+      guard slots > 1 else { return }
+      let peek = Array(rows.prefix(slots - 1))
+      guard !peek.isEmpty else { return }
+      items.append(.label(label))
+      for event in peek { items.append(.event(event, dimmed: true)) }
+    }
+    if snap.todayScheduleFinished(at: now) {
+      for event in snap.tomorrowRows.prefix(capacity) {
+        items.append(.event(event, dimmed: false))
+      }
+      appendPeek(snap.dayAfterRows, label: "明後日")
+    } else {
+      let todayRows = Array(snap.allDayEvents.prefix(3)) + snap.upcomingTimedEvents(at: now)
+      for event in todayRows.prefix(capacity) {
+        items.append(.event(event, dimmed: false))
+      }
+      appendPeek(snap.tomorrowRows, label: "明日")
+      appendPeek(snap.dayAfterRows, label: "明後日")
+    }
+    return items
+  }
+
   @ViewBuilder
   private var rowsBody: some View {
-    let capacity = 11
-    if snap.todayScheduleFinished(at: now) {
-      let rows = Array(snap.tomorrowRows.prefix(capacity))
-      if rows.isEmpty {
-        emptyText
-      } else {
-        ForEach(Array(rows.enumerated()), id: \.offset) { _, event in
-          ScheduleRowView(event: event, now: now, height: 24)
-        }
-        let slots = capacity - rows.count
-        let peek = slots > 1 ? Array(snap.dayAfterRows.prefix(slots - 1)) : []
-        if !peek.isEmpty {
-          TomorrowLabelRow(height: 24, text: "明後日")
-          ForEach(Array(peek.enumerated()), id: \.offset) { _, event in
-            ScheduleRowView(event: event, now: now, height: 24, dimmed: true)
-          }
-        }
-      }
+    let items = displayItems
+    if items.isEmpty {
+      emptyText
     } else {
-      let allDay = Array(snap.allDayEvents.prefix(3))
-      let timed = snap.upcomingTimedEvents(at: now)
-      let todayRows = allDay + timed
-      let shown = Array(todayRows.prefix(capacity))
-      if shown.isEmpty {
-        emptyText
-      } else {
-        ForEach(Array(shown.enumerated()), id: \.offset) { _, event in
-          ScheduleRowView(event: event, now: now, height: 24)
-        }
-        var slots = capacity - shown.count
-        if slots > 1 {
-          let peek = Array(snap.tomorrowRows.prefix(slots - 1))
-          if !peek.isEmpty {
-            TomorrowLabelRow(height: 24)
-            ForEach(Array(peek.enumerated()), id: \.offset) { _, event in
-              ScheduleRowView(event: event, now: now, height: 24, dimmed: true)
-            }
-            slots -= 1 + peek.count
-          }
-        }
-        if slots > 1 {
-          let peek2 = Array(snap.dayAfterRows.prefix(slots - 1))
-          if !peek2.isEmpty {
-            TomorrowLabelRow(height: 24, text: "明後日")
-            ForEach(Array(peek2.enumerated()), id: \.offset) { _, event in
-              ScheduleRowView(event: event, now: now, height: 24, dimmed: true)
-            }
-          }
-        }
+      ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+        displayRow(item)
       }
+    }
+  }
+
+  @ViewBuilder
+  private func displayRow(_ item: DisplayItem) -> some View {
+    switch item {
+    case .event(let event, let dimmed):
+      ScheduleRowView(event: event, now: now, height: 24, dimmed: dimmed)
+    case .label(let text):
+      TomorrowLabelRow(height: 24, text: text)
     }
   }
 

@@ -483,7 +483,29 @@ struct LargeView: View {
   /// （仕様v2: 残り行30pt×5→完了済み見出し16＋行26最大4→教材別実績→
   /// 次の予定。残り<20ptは行を最大40ptまで伸ばして吸収し、それでも
   /// 余ればブロックを上下中央に置く。はみ出し禁止）。
+  /// 完了済みが入る場合は下部をぼかし方式で溶かす（2026-12-09 許可）。
   private var runningCardContent: some View {
+    let plan = cardPlan
+    return VStack(alignment: .leading, spacing: 0) {
+      if plan.topPad > 0 { Spacer().frame(height: plan.topPad) }
+      remainingSection(plan)
+      completedSection(plan)
+      materialSection(plan)
+      nextSection(plan)
+      Spacer(minLength: 0)
+    }
+  }
+
+  private struct CardPlan {
+    var remaining: [DashSnapshot.Task]
+    var rowHeight: CGFloat
+    var completedRows: Int
+    var materialRows: Int
+    var showNext: Bool
+    var topPad: CGFloat
+  }
+
+  private var cardPlan: CardPlan {
     let remaining = snap.remainingTasks.filter { $0.id != snap.timer.taskId }
     let baseRowHeight: CGFloat = remaining.count >= 5 ? 30 : (remaining.count == 4 ? 34 : 36)
     let shownRemaining = Array(remaining.prefix(6))
@@ -510,50 +532,69 @@ struct LargeView: View {
         budget -= stretch * CGFloat(shownRemaining.count)
       }
     }
-    let topPad: CGFloat = budget > 8 ? budget / 2 : 0
-    return VStack(alignment: .leading, spacing: 0) {
-      if topPad > 0 { Spacer().frame(height: topPad) }
-      ForEach(Array(shownRemaining.enumerated()), id: \.offset) { _, task in
-        TaskRow(snap: snap, task: task, height: rowHeight)
+    return CardPlan(
+      remaining: shownRemaining,
+      rowHeight: rowHeight,
+      completedRows: completedRows,
+      materialRows: materialRows,
+      showNext: showNext,
+      topPad: budget > 8 ? budget / 2 : 0
+    )
+  }
+
+  @ViewBuilder
+  private func remainingSection(_ plan: CardPlan) -> some View {
+    ForEach(Array(plan.remaining.enumerated()), id: \.offset) { _, task in
+      TaskRow(snap: snap, task: task, height: plan.rowHeight)
+    }
+  }
+
+  @ViewBuilder
+  private func completedSection(_ plan: CardPlan) -> some View {
+    if plan.completedRows > 0 {
+      sectionHeading("完了済み")
+      DissolvingList(rows: snap.recentCompletedList, rowHeight: 26, maxRows: plan.completedRows, blur: true) { item in
+        CompletedRow(item: item)
       }
-      if completedRows > 0 {
-        sectionHeading("完了済み")
-        DissolvingList(rows: completed, rowHeight: 26, maxRows: completedRows) { item in
-          CompletedRow(item: item)
-        }
-        .frame(height: CGFloat(completedRows) * 26)
-      }
-      if materialRows > 0 {
-        sectionHeading("教材別実績")
-        ForEach(Array(snap.materialActualList.prefix(materialRows).enumerated()), id: \.offset) { _, m in
-          HStack(spacing: 6) {
-            Text(m.material)
-              .font(.system(size: 12))
-              .foregroundStyle(DashColor.ink)
-              .lineLimit(1)
-              .minimumScaleFactor(0.75)
-            Spacer(minLength: 4)
-            Text(formatHHMM(m.minutes))
-              .font(.system(size: 11).monospacedDigit())
-              .foregroundStyle(DashColor.slate)
-          }
-          .frame(height: 24)
-        }
-      }
-      if showNext, let next = snap.nextEvent(at: now), let start = next.startDate {
+      .frame(height: CGFloat(plan.completedRows) * 26)
+    }
+  }
+
+  @ViewBuilder
+  private func materialSection(_ plan: CardPlan) -> some View {
+    if plan.materialRows > 0 {
+      sectionHeading("教材別実績")
+      ForEach(Array(snap.materialActualList.prefix(plan.materialRows).enumerated()), id: \.offset) { _, m in
         HStack(spacing: 6) {
-          Text("次の予定")
-            .font(.system(size: 11))
-            .foregroundStyle(DashColor.slate)
-          Text("\(DashSnapshot.hhmm(start)) \(next.title)")
+          Text(m.material)
             .font(.system(size: 12))
             .foregroundStyle(DashColor.ink)
             .lineLimit(1)
-          Spacer(minLength: 0)
+            .minimumScaleFactor(0.75)
+          Spacer(minLength: 4)
+          Text(formatHHMM(m.minutes))
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(DashColor.slate)
         }
         .frame(height: 24)
       }
-      Spacer(minLength: 0)
+    }
+  }
+
+  @ViewBuilder
+  private func nextSection(_ plan: CardPlan) -> some View {
+    if plan.showNext, let next = snap.nextEvent(at: now), let start = next.startDate {
+      HStack(spacing: 6) {
+        Text("次の予定")
+          .font(.system(size: 11))
+          .foregroundStyle(DashColor.slate)
+        Text("\(DashSnapshot.hhmm(start)) \(next.title)")
+          .font(.system(size: 12))
+          .foregroundStyle(DashColor.ink)
+          .lineLimit(1)
+        Spacer(minLength: 0)
+      }
+      .frame(height: 24)
     }
   }
 
