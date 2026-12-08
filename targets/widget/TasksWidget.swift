@@ -479,25 +479,25 @@ struct LargeView: View {
     }
   }
 
-  /// カード内180ptを 残り行→完了済み→教材別実績→次の予定 の順で埋める。
-  /// 残り5行は28pt行＋完了済み（見出し14＋1行26）でちょうど収める。
-  /// 余りは残り行を最大40ptまで伸ばして吸収し、それでも余れば
-  /// ブロックを上下中央に置く（カード下半分を空けない・はみ出し禁止）。
+  /// カード内180ptを 残り行→完了済み→教材別実績→次の予定 の順で埋める
+  /// （仕様v2: 残り行30pt×5→完了済み見出し16＋行26最大4→教材別実績→
+  /// 次の予定。残り<20ptは行を最大40ptまで伸ばして吸収し、それでも
+  /// 余ればブロックを上下中央に置く。はみ出し禁止）。
   private var runningCardContent: some View {
     let remaining = snap.remainingTasks.filter { $0.id != snap.timer.taskId }
-    let baseRowHeight: CGFloat = remaining.count >= 6 ? 30 : (remaining.count == 5 ? 28 : (remaining.count == 4 ? 34 : 36))
+    let baseRowHeight: CGFloat = remaining.count >= 5 ? 30 : (remaining.count == 4 ? 34 : 36)
     let shownRemaining = Array(remaining.prefix(6))
     var budget = 180 - baseRowHeight * CGFloat(shownRemaining.count)
     let completed = snap.recentCompletedList
     var completedRows = 0
-    if !completed.isEmpty, budget >= 14 + 26 {
-      completedRows = min(4, completed.count, Int((budget - 14) / 26))
-      budget -= 14 + CGFloat(completedRows) * 26
+    if !completed.isEmpty, budget >= 16 + 26 {
+      completedRows = min(4, completed.count, Int((budget - 16) / 26))
+      budget -= 16 + CGFloat(completedRows) * 26
     }
     var materialRows = 0
-    if !snap.materialActualList.isEmpty, budget >= 14 + 24 {
-      materialRows = min(3, snap.materialActualList.count, Int((budget - 14) / 24))
-      budget -= 14 + CGFloat(materialRows) * 24
+    if !snap.materialActualList.isEmpty, budget >= 16 + 24 {
+      materialRows = min(3, snap.materialActualList.count, Int((budget - 16) / 24))
+      budget -= 16 + CGFloat(materialRows) * 24
     }
     let showNext = snap.nextEvent(at: now) != nil && budget >= 24
     if showNext { budget -= 24 }
@@ -561,7 +561,7 @@ struct LargeView: View {
     Text(text)
       .font(.system(size: 11, weight: .semibold))
       .foregroundStyle(DashColor.slate)
-      .frame(height: 14, alignment: .leading)
+      .frame(height: 16, alignment: .leading)
   }
 
   private var allDoneBody: some View {
