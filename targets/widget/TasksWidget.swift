@@ -266,9 +266,10 @@ struct MediumView: View {
             TaskRow(snap: snap, task: task, height: 30)
           }
         }
-        .bottomDissolve(active: snap.remainingTasks.count > 3, rowHeight: 30, rowCount: 3)
+        .padding(.bottom, 4)
+        .bottomDissolve(active: snap.remainingTasks.count > 3, totalHeight: 94)
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.top, 4)
       }
       Spacer(minLength: 0)
     }
@@ -416,22 +417,24 @@ struct LargeView: View {
     .frame(height: 20)
   }
 
+  /// 通常: 見出し20＋間隔12＋カード298。カード内286ptを
+  /// 残り行34pt×最大6→完了済み（下端まで詰め、切れる場合は最後の30ptを
+  /// フェード）→教材別実績→次の予定 の順で埋める（計測中と同じ予算配分）。
   private var normalBody: some View {
     VStack(alignment: .leading, spacing: 0) {
       header
       Spacer().frame(height: 12)
       GlassCard {
-        VStack(spacing: 0) {
-          ForEach(Array(snap.remainingTasks.prefix(6).enumerated()), id: \.offset) { _, task in
-            TaskRow(snap: snap, task: task, height: 34)
-          }
-        }
-        .bottomDissolve(active: snap.remainingTasks.count > 6, rowHeight: 34, rowCount: 6)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        cardContent(plan: normalPlan, inner: 286)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 6)
+          .frame(height: 298, alignment: .topLeading)
       }
-      Spacer(minLength: 0)
     }
+  }
+
+  private var normalPlan: CardPlan {
+    makeCardPlan(inner: 286, remaining: snap.remainingTasks, baseHeight: { _ in 34 })
   }
 
   /// 計測中: 見出し30＋間隔10＋カード192＋間隔10＋タイマー帯88
@@ -451,7 +454,7 @@ struct LargeView: View {
       .frame(height: 30)
       Spacer().frame(height: 10)
       GlassCard {
-        runningCardContent
+        cardContent(plan: runningPlan, inner: 180)
           .padding(.horizontal, 8)
           .padding(.vertical, 6)
           .frame(height: 192, alignment: .topLeading)
@@ -481,14 +484,20 @@ struct LargeView: View {
     }
   }
 
-  /// カード内180ptを 残り行→完了済み→教材別実績→次の予定 の順で埋める
-  /// （仕様v2: 残り行30pt×5→完了済み見出し16＋行26最大4→教材別実績→
-  /// 次の予定。残り<20ptは行を最大40ptまで伸ばして吸収し、それでも
-  /// 余ればブロックを上下中央に置く。はみ出し禁止）。
-  /// 完了済みが入る場合は下部をぼかし方式で溶かす（2026-12-09 許可）。
-  private var runningCardContent: some View {
-    let plan = cardPlan
-    return VStack(alignment: .leading, spacing: 0) {
+  private var runningPlan: CardPlan {
+    makeCardPlan(
+      inner: 180,
+      remaining: snap.remainingTasks.filter { $0.id != snap.timer.taskId },
+      baseHeight: { count in count >= 5 ? 30 : (count == 4 ? 34 : 36) }
+    )
+  }
+
+  /// カード内を 残り行→完了済み→教材別実績→次の予定 の順で埋める
+  /// （仕様v2の予算配分＋2026-12-09 確定の溶け方）。
+  /// 完了済みは下端まで詰め、切れる場合は最後の30ptをフェード（B）して
+  /// カード下端で透明にする。全項目が収まる場合はフェードなし。
+  private func cardContent(plan: CardPlan, inner: CGFloat) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
       if plan.topPad > 0 { Spacer().frame(height: plan.topPad) }
       remainingSection(plan)
       completedSection(plan)
@@ -503,32 +512,48 @@ struct LargeView: View {
     var remainingTruncated: Bool
     var rowHeight: CGFloat
     var completedRows: Int
+    var completedRowHeight: CGFloat
     var materialRows: Int
     var showNext: Bool
     var topPad: CGFloat
   }
 
-  private var cardPlan: CardPlan {
-    let remaining = snap.remainingTasks.filter { $0.id != snap.timer.taskId }
-    let baseRowHeight: CGFloat = remaining.count >= 5 ? 30 : (remaining.count == 4 ? 34 : 36)
+  private func makeCardPlan(inner: CGFloat, remaining: [DashSnapshot.Task], baseHeight: (Int) -> CGFloat) -> CardPlan {
+    let baseRowHeight = baseHeight(remaining.count)
     let shownRemaining = Array(remaining.prefix(6))
-    var budget = 180 - baseRowHeight * CGFloat(shownRemaining.count)
+    var budget = inner - baseRowHeight * CGFloat(shownRemaining.count)
     let completed = snap.recentCompletedList
     var completedRows = 0
+    var completedTruncated = false
     if !completed.isEmpty, budget >= 16 + 26 {
-      completedRows = min(4, completed.count, Int((budget - 16) / 26))
+      let capacity = Int((budget - 16) / 26)
+      completedRows = min(completed.count, capacity)
+      completedTruncated = completed.count > completedRows
       budget -= 16 + CGFloat(completedRows) * 26
     }
     var materialRows = 0
-    if !snap.materialActualList.isEmpty, budget >= 16 + 24 {
-      materialRows = min(3, snap.materialActualList.count, Int((budget - 16) / 24))
-      budget -= 16 + CGFloat(materialRows) * 24
+    var showNext = false
+    if !completedTruncated {
+      if !snap.materialActualList.isEmpty, budget >= 16 + 24 {
+        materialRows = min(3, snap.materialActualList.count, Int((budget - 16) / 24))
+        budget -= 16 + CGFloat(materialRows) * 24
+      }
+      showNext = snap.nextEvent(at: now) != nil && budget >= 24
+      if showNext { budget -= 24 }
     }
-    let showNext = snap.nextEvent(at: now) != nil && budget >= 24
-    if showNext { budget -= 24 }
-    // 余りを残り行へ配る（最大40pt）
+    // 余りの配分: 切れている完了済みは行高を伸ばして下端に合わせ、
+    // それ以外は残り行を最大40ptまで伸ばす
     var rowHeight = baseRowHeight
-    if !shownRemaining.isEmpty, budget > 0 {
+    var completedRowHeight: CGFloat = 26
+    let remainingTruncated = remaining.count > shownRemaining.count
+    if completedTruncated, completedRows > 0 {
+      completedRowHeight = 26 + budget / CGFloat(completedRows)
+      budget = 0
+    } else if remainingTruncated, completedRows == 0, materialRows == 0, !showNext, !shownRemaining.isEmpty {
+      // 残り行だけでカードを満たし、下端で切れる場合
+      rowHeight = inner / CGFloat(shownRemaining.count)
+      budget = 0
+    } else if !shownRemaining.isEmpty, budget > 0 {
       let stretch = min(budget / CGFloat(shownRemaining.count), 40 - baseRowHeight)
       if stretch > 0 {
         rowHeight += stretch
@@ -537,9 +562,10 @@ struct LargeView: View {
     }
     return CardPlan(
       remaining: shownRemaining,
-      remainingTruncated: remaining.count > shownRemaining.count,
+      remainingTruncated: remainingTruncated,
       rowHeight: rowHeight,
       completedRows: completedRows,
+      completedRowHeight: completedRowHeight,
       materialRows: materialRows,
       showNext: showNext,
       topPad: budget > 8 ? budget / 2 : 0
@@ -548,22 +574,23 @@ struct LargeView: View {
 
   @ViewBuilder
   private func remainingSection(_ plan: CardPlan) -> some View {
+    let dissolve = plan.remainingTruncated && plan.completedRows == 0 && plan.materialRows == 0 && !plan.showNext
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(plan.remaining.enumerated()), id: \.offset) { _, task in
         TaskRow(snap: snap, task: task, height: plan.rowHeight)
       }
     }
-    .bottomDissolve(active: plan.remainingTruncated, rowHeight: plan.rowHeight, rowCount: plan.remaining.count)
+    .bottomDissolve(active: dissolve, totalHeight: plan.rowHeight * CGFloat(plan.remaining.count))
   }
 
   @ViewBuilder
   private func completedSection(_ plan: CardPlan) -> some View {
     if plan.completedRows > 0 {
       sectionHeading("完了済み")
-      DissolvingList(rows: snap.recentCompletedList, rowHeight: 26, maxRows: plan.completedRows, blur: true) { item in
+      DissolvingList(rows: snap.recentCompletedList, rowHeight: plan.completedRowHeight, maxRows: plan.completedRows) { item in
         CompletedRow(item: item)
       }
-      .frame(height: CGFloat(plan.completedRows) * 26)
+      .frame(height: CGFloat(plan.completedRows) * plan.completedRowHeight)
     }
   }
 
@@ -634,7 +661,6 @@ struct LargeView: View {
           DissolvingList(rows: snap.recentCompletedList, rowHeight: 28, maxRows: 6) { item in
             CompletedRow(item: item)
           }
-          .frame(height: 168)
         }
         .padding(12)
       }

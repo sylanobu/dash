@@ -480,9 +480,10 @@ struct ScheduleMediumView: View {
           }
         }
       }
-      .bottomDissolve(active: todayRows.count > 5, rowHeight: 22, rowCount: 5)
+      .padding(.bottom, 3)
+      .bottomDissolve(active: todayRows.count > 5, totalHeight: 113)
       .padding(.horizontal, 10)
-      .padding(.vertical, 3)
+      .padding(.top, 3)
     }
     .padding(.top, 2)
   }
@@ -501,9 +502,10 @@ struct ScheduleMediumView: View {
           }
         }
       }
-      .bottomDissolve(active: snap.tomorrowRows.count > 5, rowHeight: 22, rowCount: 5)
+      .padding(.bottom, 3)
+      .bottomDissolve(active: snap.tomorrowRows.count > 5, totalHeight: 113)
       .padding(.horizontal, 10)
-      .padding(.vertical, 3)
+      .padding(.top, 3)
     }
     .padding(.top, 2)
   }
@@ -524,7 +526,7 @@ struct ScheduleLargeView: View {
           rowsBody
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.top, 6)
         .frame(height: 276, alignment: .topLeading)
       }
       if snap.isStale(on: now) {
@@ -606,7 +608,8 @@ struct ScheduleLargeView: View {
           displayRow(item)
         }
       }
-      .bottomDissolve(active: isTruncated, rowHeight: 24, rowCount: items.count)
+      .padding(.bottom, 6)
+      .bottomDissolve(active: isTruncated, totalHeight: 270)
     }
   }
 

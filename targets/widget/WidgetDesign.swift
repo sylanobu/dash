@@ -388,75 +388,43 @@ struct DashStaleView: View {
   }
 }
 
-/// 完了リストの下部を溶かす表示。既定はフェードのみ（ぼかし層なし。
-/// 2026-12-09 本人決定）。遷移は3行目の下3分の1から30ptかけて
-/// 透明へ落とす。blur=true のときは教わったぼかし方式（半径3.5pt、
-/// 鮮明層とぼかし層の両方が透明へ溶けるクロスフェード、ぼかし層は
-/// 左10pt・右6ptはみ出し）を使う（タスク大・計測中のカード用）。
+/// 完了リストの下部を溶かす表示（B: フェードのみ、ぼかし層なし。
+/// 2026-12-09 本人確定）。切れている場合だけ、リスト下端＝カード下端に
+/// 合わせて最後の30ptで透明へ落とす。リスト途中で溶かして下に空白を
+/// 残す形は使わない。fadeStartOverride 指定時はその位置から溶かす
+/// （タスク中・全完了は 58pt→92pt）。
 struct DissolvingList<Row: View>: View {
   var rows: [DashSnapshot.RecentCompleted]
   var rowHeight: CGFloat = 26
   var maxRows: Int = 4
-  var blur: Bool = false
-  /// フェード開始位置（リスト上端からの pt）。nil なら3行目の下3分の1
+  /// フェード開始位置（リスト上端からの pt）。nil なら下端合わせ
   var fadeStartOverride: CGFloat? = nil
   /// フェード遷移の長さ（pt）
   var fadeLength: CGFloat = 30
   @ViewBuilder var row: (DashSnapshot.RecentCompleted) -> Row
 
   private var shownCount: Int { min(maxRows, rows.count) }
+  private var truncated: Bool { rows.count > shownCount }
 
   var body: some View {
     let total = rowHeight * CGFloat(max(shownCount, 1))
-    // 3行目の下3分の1（2行＋行高の2/3）から溶かす
-    let fadeStart = fadeStartOverride ?? (shownCount >= 3
-      ? rowHeight * 2 + rowHeight * 2 / 3
-      : total * 0.6)
-    let startLoc = min(1, fadeStart / total)
-    let endLoc = min(1, (fadeStart + fadeLength) / total)
-    if blur {
-      ZStack(alignment: .topLeading) {
-        list.mask(sharpGradient(startLoc: startLoc, endLoc: endLoc))
-        blurredLayer(startLoc: startLoc, endLoc: endLoc)
-      }
+    if fadeStartOverride == nil, !truncated {
+      list
     } else {
-      list.mask(sharpGradient(startLoc: startLoc, endLoc: endLoc))
-    }
-  }
-
-  private func sharpGradient(startLoc: CGFloat, endLoc: CGFloat) -> LinearGradient {
-    LinearGradient(
-      stops: [
-        .init(color: .black, location: 0),
-        .init(color: .black, location: startLoc),
-        .init(color: .clear, location: endLoc),
-      ],
-      startPoint: .top, endPoint: .bottom
-    )
-  }
-
-  /// ぼかし層: 左10pt・右6ptはみ出させ、鮮明層と入れ替わるよう
-  /// 遷移区間で不透明になり、下端では透明へ溶ける
-  private func blurredLayer(startLoc: CGFloat, endLoc: CGFloat) -> some View {
-    let midLoc = startLoc + (endLoc - startLoc) / 2
-    return list
-      .padding(.leading, 10)
-      .padding(.trailing, 6)
-      .compositingGroup()
-      .blur(radius: 3.5)
-      .mask(
+      let fadeStart = fadeStartOverride ?? (total - fadeLength)
+      let startLoc = min(1, fadeStart / total)
+      let endLoc = min(1, (fadeStart + fadeLength) / total)
+      list.mask(
         LinearGradient(
           stops: [
-            .init(color: .clear, location: 0),
-            .init(color: .clear, location: startLoc),
-            .init(color: .black, location: midLoc),
+            .init(color: .black, location: 0),
+            .init(color: .black, location: startLoc),
             .init(color: .clear, location: endLoc),
           ],
           startPoint: .top, endPoint: .bottom
         )
       )
-      .padding(.leading, -10)
-      .padding(.trailing, -6)
+    }
   }
 
   private var list: some View {
@@ -469,23 +437,21 @@ struct DissolvingList<Row: View>: View {
   }
 }
 
-/// リストの下部が切れる箇所の溶け方（フェードのみ）。最後の行の下3分の1
-/// から30ptかけて透明へ落とす。切れていないリストには付けない。
+/// リストの下部が切れる箇所の溶け方（B: フェードのみ）。カード下端に
+/// 合わせ、最後の30ptで透明へ落とす。totalHeight は下余白を含めた
+/// カード下端までの高さで、修飾するビューもその高さを持つこと。
 struct BottomDissolve: ViewModifier {
   var active: Bool
-  var rowHeight: CGFloat
-  var rowCount: Int
+  var totalHeight: CGFloat
 
   func body(content: Content) -> some View {
-    if active, rowCount > 0 {
-      let total = rowHeight * CGFloat(rowCount)
-      let start = total - rowHeight + rowHeight * 2 / 3
+    if active, totalHeight > 30 {
       content.mask(
         LinearGradient(
           stops: [
             .init(color: .black, location: 0),
-            .init(color: .black, location: start / total),
-            .init(color: .clear, location: min(1, (start + 30) / total)),
+            .init(color: .black, location: (totalHeight - 30) / totalHeight),
+            .init(color: .clear, location: 1),
           ],
           startPoint: .top, endPoint: .bottom
         )
@@ -497,8 +463,8 @@ struct BottomDissolve: ViewModifier {
 }
 
 extension View {
-  func bottomDissolve(active: Bool, rowHeight: CGFloat, rowCount: Int) -> some View {
-    modifier(BottomDissolve(active: active, rowHeight: rowHeight, rowCount: rowCount))
+  func bottomDissolve(active: Bool, totalHeight: CGFloat) -> some View {
+    modifier(BottomDissolve(active: active, totalHeight: totalHeight))
   }
 }
 
