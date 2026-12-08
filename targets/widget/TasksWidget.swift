@@ -266,6 +266,7 @@ struct MediumView: View {
             TaskRow(snap: snap, task: task, height: 30)
           }
         }
+        .bottomDissolve(active: snap.remainingTasks.count > 3, rowHeight: 30, rowCount: 3)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
       }
@@ -354,7 +355,7 @@ struct MediumView: View {
               .foregroundStyle(DashColor.slate)
           }
           .frame(width: 110, alignment: .leading)
-          DissolvingList(rows: snap.recentCompletedList, rowHeight: 26, maxRows: 4) { item in
+          DissolvingList(rows: snap.recentCompletedList, rowHeight: 26, maxRows: 4, fadeStartOverride: 58, fadeLength: 34) { item in
             CompletedRow(item: item, showElapsed: false)
           }
         }
@@ -425,6 +426,7 @@ struct LargeView: View {
             TaskRow(snap: snap, task: task, height: 34)
           }
         }
+        .bottomDissolve(active: snap.remainingTasks.count > 6, rowHeight: 34, rowCount: 6)
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
       }
@@ -498,6 +500,7 @@ struct LargeView: View {
 
   private struct CardPlan {
     var remaining: [DashSnapshot.Task]
+    var remainingTruncated: Bool
     var rowHeight: CGFloat
     var completedRows: Int
     var materialRows: Int
@@ -534,6 +537,7 @@ struct LargeView: View {
     }
     return CardPlan(
       remaining: shownRemaining,
+      remainingTruncated: remaining.count > shownRemaining.count,
       rowHeight: rowHeight,
       completedRows: completedRows,
       materialRows: materialRows,
@@ -544,9 +548,12 @@ struct LargeView: View {
 
   @ViewBuilder
   private func remainingSection(_ plan: CardPlan) -> some View {
-    ForEach(Array(plan.remaining.enumerated()), id: \.offset) { _, task in
-      TaskRow(snap: snap, task: task, height: plan.rowHeight)
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(plan.remaining.enumerated()), id: \.offset) { _, task in
+        TaskRow(snap: snap, task: task, height: plan.rowHeight)
+      }
     }
+    .bottomDissolve(active: plan.remainingTruncated, rowHeight: plan.rowHeight, rowCount: plan.remaining.count)
   }
 
   @ViewBuilder

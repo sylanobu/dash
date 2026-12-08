@@ -480,6 +480,7 @@ struct ScheduleMediumView: View {
           }
         }
       }
+      .bottomDissolve(active: todayRows.count > 5, rowHeight: 22, rowCount: 5)
       .padding(.horizontal, 10)
       .padding(.vertical, 3)
     }
@@ -500,6 +501,7 @@ struct ScheduleMediumView: View {
           }
         }
       }
+      .bottomDissolve(active: snap.tomorrowRows.count > 5, rowHeight: 22, rowCount: 5)
       .padding(.horizontal, 10)
       .padding(.vertical, 3)
     }
@@ -599,10 +601,22 @@ struct ScheduleLargeView: View {
     if items.isEmpty {
       emptyText
     } else {
-      ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-        displayRow(item)
+      VStack(alignment: .leading, spacing: 0) {
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+          displayRow(item)
+        }
       }
+      .bottomDissolve(active: isTruncated, rowHeight: 24, rowCount: items.count)
     }
+  }
+
+  /// 容量11行を超えて切れているか
+  private var isTruncated: Bool {
+    if snap.todayScheduleFinished(at: now) {
+      return snap.tomorrowRows.count > 11
+    }
+    let todayCount = min(3, snap.allDayEvents.count) + snap.upcomingTimedEvents(at: now).count
+    return todayCount > 11
   }
 
   @ViewBuilder

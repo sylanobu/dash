@@ -94,20 +94,16 @@ struct SquareCheckBox: View {
   }
 }
 
-/// マークのみのボタン（▶ ❚❚ ■）。基本形どおり塗り円で描く:
-/// ▶は青円に白い三角、❚❚■は墨円に白い記号（黒地では白円に墨記号）。
+/// マークのみのボタン（▶ ❚❚ ■）。RN アプリの play-btn と同一意匠:
+/// ▶は青の薄い円（bg rgba(59,91,255,0.08)、border 1pt
+/// rgba(59,91,255,0.18)）に青い三角（RN パス M8 5.5v13l11-6.5z、
+/// 記号はボタン径の 13/36）。❚❚■は墨の薄い円（bg
+/// rgba(20,24,32,0.06)、border rgba(20,24,32,0.14)）に墨色の記号。
 /// size は円の直径＝仕様のボタン寸法（行▶24／小・カウントダウン▶32／
 /// 中計測中❚❚■42／小計測中32／大タイマー帯44／LA40）。
 struct MarkButton: View {
   enum Mark {
     case play, pause, stop
-    var systemName: String {
-      switch self {
-      case .play: return "play.fill"
-      case .pause: return "pause.fill"
-      case .stop: return "stop.fill"
-      }
-    }
   }
 
   var mark: Mark
@@ -116,31 +112,63 @@ struct MarkButton: View {
   var hitHeight: CGFloat = 44
   /// タップ判定の幅（小ウィジェット等、幅が足りない場所では見た目幅に寄せる）
   var hitWidth: CGFloat = 44
-  /// 黒地（Dynamic Island 展開）では白円に墨記号にする
+  /// 黒地（Dynamic Island 展開）では白の薄い円にする
   var onDark: Bool = false
 
   var body: some View {
     ZStack {
       Circle()
-        .fill(circleColor)
+        .fill(fillColor)
+        .overlay(Circle().strokeBorder(borderColor, lineWidth: 1))
         .frame(width: size, height: size)
-      Image(systemName: mark.systemName)
-        .font(.system(size: size * (mark == .play ? 0.40 : 0.36), weight: .semibold))
-        .foregroundStyle(glyphColor)
-        .offset(x: mark == .play ? size * 0.03 : 0)
+      glyph
+        .frame(width: glyphBox, height: glyphBox)
     }
     .frame(width: max(hitWidth, size), height: max(size, hitHeight))
     .contentShape(Rectangle())
   }
 
-  private var circleColor: Color {
+  /// 記号の描画ボックス（RN: 36pt ボタンに 13px 記号）
+  private var glyphBox: CGFloat { size * 13 / 36 }
+
+  private var fillColor: Color {
+    if onDark { return Color.white.opacity(0.12) }
+    return mark == .play
+      ? Color(red: 59 / 255, green: 91 / 255, blue: 1).opacity(0.08)
+      : Color(red: 20 / 255, green: 24 / 255, blue: 32 / 255).opacity(0.06)
+  }
+
+  private var borderColor: Color {
+    if onDark { return Color.white.opacity(0.25) }
+    return mark == .play
+      ? Color(red: 59 / 255, green: 91 / 255, blue: 1).opacity(0.18)
+      : Color(red: 20 / 255, green: 24 / 255, blue: 32 / 255).opacity(0.14)
+  }
+
+  private var glyphColor: Color {
     if mark == .play { return DashColor.blue }
     return onDark ? Color.white : DashColor.ink
   }
 
-  private var glyphColor: Color {
-    if mark == .play { return Color.white }
-    return onDark ? DashColor.ink : Color.white
+  /// 24 単位ボックスの記号パス（▶は RN の M8 5.5v13l11-6.5z）
+  private var glyph: some View {
+    Canvas { context, canvasSize in
+      let u = canvasSize.width / 24
+      var path = Path()
+      switch mark {
+      case .play:
+        path.move(to: CGPoint(x: 8 * u, y: 5.5 * u))
+        path.addLine(to: CGPoint(x: 8 * u, y: 18.5 * u))
+        path.addLine(to: CGPoint(x: 19 * u, y: 12 * u))
+        path.closeSubpath()
+      case .pause:
+        path.addRect(CGRect(x: 7 * u, y: 6 * u, width: 3.5 * u, height: 12 * u))
+        path.addRect(CGRect(x: 13.5 * u, y: 6 * u, width: 3.5 * u, height: 12 * u))
+      case .stop:
+        path.addRect(CGRect(x: 7 * u, y: 7 * u, width: 10 * u, height: 10 * u))
+      }
+      context.fill(path, with: .color(glyphColor))
+    }
   }
 }
 
@@ -370,18 +398,22 @@ struct DissolvingList<Row: View>: View {
   var rowHeight: CGFloat = 26
   var maxRows: Int = 4
   var blur: Bool = false
+  /// フェード開始位置（リスト上端からの pt）。nil なら3行目の下3分の1
+  var fadeStartOverride: CGFloat? = nil
+  /// フェード遷移の長さ（pt）
+  var fadeLength: CGFloat = 30
   @ViewBuilder var row: (DashSnapshot.RecentCompleted) -> Row
 
   private var shownCount: Int { min(maxRows, rows.count) }
 
   var body: some View {
     let total = rowHeight * CGFloat(max(shownCount, 1))
-    // 3行目の下3分の1（2行＋行高の2/3）から30ptで溶かす
-    let fadeStart = shownCount >= 3
+    // 3行目の下3分の1（2行＋行高の2/3）から溶かす
+    let fadeStart = fadeStartOverride ?? (shownCount >= 3
       ? rowHeight * 2 + rowHeight * 2 / 3
-      : total * 0.6
+      : total * 0.6)
     let startLoc = min(1, fadeStart / total)
-    let endLoc = min(1, (fadeStart + 30) / total)
+    let endLoc = min(1, (fadeStart + fadeLength) / total)
     if blur {
       ZStack(alignment: .topLeading) {
         list.mask(sharpGradient(startLoc: startLoc, endLoc: endLoc))
@@ -434,6 +466,39 @@ struct DissolvingList<Row: View>: View {
           .frame(height: rowHeight)
       }
     }
+  }
+}
+
+/// リストの下部が切れる箇所の溶け方（フェードのみ）。最後の行の下3分の1
+/// から30ptかけて透明へ落とす。切れていないリストには付けない。
+struct BottomDissolve: ViewModifier {
+  var active: Bool
+  var rowHeight: CGFloat
+  var rowCount: Int
+
+  func body(content: Content) -> some View {
+    if active, rowCount > 0 {
+      let total = rowHeight * CGFloat(rowCount)
+      let start = total - rowHeight + rowHeight * 2 / 3
+      content.mask(
+        LinearGradient(
+          stops: [
+            .init(color: .black, location: 0),
+            .init(color: .black, location: start / total),
+            .init(color: .clear, location: min(1, (start + 30) / total)),
+          ],
+          startPoint: .top, endPoint: .bottom
+        )
+      )
+    } else {
+      content
+    }
+  }
+}
+
+extension View {
+  func bottomDissolve(active: Bool, rowHeight: CGFloat, rowCount: Int) -> some View {
+    modifier(BottomDissolve(active: active, rowHeight: rowHeight, rowCount: rowCount))
   }
 }
 
