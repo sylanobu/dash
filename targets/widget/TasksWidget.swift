@@ -277,9 +277,16 @@ struct MediumView: View {
 
   private var runningBody: some View {
     VStack(alignment: .leading, spacing: 0) {
-      // 題名帯24（右の残り件数は統計帯と重複するので出さない）
+      // 題名帯24（右の残り件数は統計帯と重複するので出さない。
+      // 一時停止中は文字を書かず青い❚❚アイコンのみ＋タスク名）
       HStack(spacing: 6) {
-        LiveDot(paused: snap.timer.isPaused)
+        if snap.timer.isPaused {
+          Image(systemName: "pause.fill")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(DashColor.blue)
+        } else {
+          LiveDot(paused: false)
+        }
         OneLineTitle(
           material: snap.timer.materialText,
           content: snap.timer.contentText,
