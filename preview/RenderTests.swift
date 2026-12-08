@@ -13,14 +13,19 @@ import XCTest
 @MainActor
 final class RenderTests: XCTestCase {
   private var exportDir: URL {
-    if let dir = ProcessInfo.processInfo.environment["PREVIEW_EXPORT_DIR"], !dir.isEmpty {
+    let env = ProcessInfo.processInfo.environment
+    if let dir = env["PREVIEW_EXPORT_DIR"] ?? env["TEST_RUNNER_PREVIEW_EXPORT_DIR"], !dir.isEmpty {
       return URL(fileURLWithPath: dir)
+    }
+    if let host = env["SIMULATOR_HOST_HOME"], !host.isEmpty {
+      return URL(fileURLWithPath: host).appendingPathComponent("work/dash/dash/preview/preview-pngs")
     }
     let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     return docs.appendingPathComponent("previews")
   }
 
   override func setUpWithError() throws {
+    print("PREVIEW_EXPORT_DIR=\(exportDir.path)")
     try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
   }
 
