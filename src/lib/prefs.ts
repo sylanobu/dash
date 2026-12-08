@@ -16,7 +16,8 @@ export type PrefKey =
   | 'badge'
   | 'deadlineNotify'
   | 'timerStartNotify'
-  | 'bgCheck';
+  | 'bgCheck'
+  | 'widgetLifeEvents';
 
 const STORE_KEYS: Record<PrefKey, string> = {
   haptics: 'pref_haptics',
@@ -32,6 +33,8 @@ const STORE_KEYS: Record<PrefKey, string> = {
   timerStartNotify: 'pref_timer_start_notify',
   // Phase 46: BG 定期チェック（プッシュ代替）。既定 ON
   bgCheck: 'pref_bg_check',
+  // Phase 48 修正: 生活予定（計画カレンダー）を予定ウィジェットに出す。既定 OFF
+  widgetLifeEvents: 'pref_widget_life_events',
 };
 
 let cache: Record<PrefKey, boolean> = {
@@ -42,6 +45,7 @@ let cache: Record<PrefKey, boolean> = {
   deadlineNotify: true,
   timerStartNotify: true,
   bgCheck: true,
+  widgetLifeEvents: false,
 };
 
 // Phase 46: BG 定期チェックの最短間隔（分）。iOS が実際の実行時刻を決める

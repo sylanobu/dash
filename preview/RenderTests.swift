@@ -215,6 +215,8 @@ final class RenderTests: XCTestCase {
       event("書道部", startOffsetMin: 120, endOffsetMin: 240, location: "書道室"),
       event("歯医者", startOffsetMin: 300, endOffsetMin: 345),
       event("友達と通話", startOffsetMin: 480, endOffsetMin: 540),
+      event("昼食", startOffsetMin: 600, endOffsetMin: 645),
+      event("図書館", startOffsetMin: 720, endOffsetMin: 810),
     ]
   }
 
@@ -222,6 +224,8 @@ final class RenderTests: XCTestCase {
     [
       event("学校", startOffsetMin: 1440 + 60, endOffsetMin: 1440 + 420),
       event("東進 飛翔 第2回", startOffsetMin: 1440 + 600, endOffsetMin: 1440 + 690),
+      event("部活", startOffsetMin: 1440 + 900, endOffsetMin: 1440 + 960),
+      event("東進 TM", startOffsetMin: 1440 + 1080, endOffsetMin: 1440 + 1200),
     ]
   }
 

@@ -507,7 +507,9 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
 /**
  * 指定日（0=今日）の予定を calStore の現在データから作る（Phase 48）。
  * 表示設定（effectiveHiddenNames）を適用し、共有カレンダーの予定を
- * ウィジェットへ漏らさない。終日の重複除去は buildEventsForDay 側。
+ * ウィジェットへ漏らさない。生活予定（計画）は設定トグル
+ * 「生活予定をウィジェットに表示」が ON のときだけ含める（既定 OFF）。
+ * 終日の重複除去は buildEventsForDay 側。
  */
 function currentEvents(dayOffset = 0): WidgetEventSnap[] {
   const today = lastData?.today ?? todayJst();
@@ -517,7 +519,12 @@ function currentEvents(dayOffset = 0): WidgetEventSnap[] {
     hiddenCalendarsNow(),
     shownCalendarsNow()
   );
-  return buildEventsForDay(cal?.events ?? [], addDaysYmd(today, dayOffset), hidden);
+  return buildEventsForDay(
+    cal?.events ?? [],
+    addDaysYmd(today, dayOffset),
+    hidden,
+    prefEnabled('widgetLifeEvents')
+  );
 }
 
 /** 起動時に一度だけ呼ぶ: タイマー変化への追従を開始する */

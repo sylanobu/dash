@@ -250,6 +250,15 @@ struct DashSnapshot: Codable {
     return DashSnapshot.monthDayText(d)
   }
 
+  /// 試験日「（1月17日）」（カウントダウン小用。曜日なし）
+  var examDateTextShort: String {
+    guard let d = DashSnapshot.parseISODate(examDateValue) else { return "（\(examDateValue)）" }
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+    let c = cal.dateComponents([.month, .day], from: d)
+    return "（\(c.month ?? 0)月\(c.day ?? 0)日）"
+  }
+
   /// 表示日（JST）から試験日までの日数。当日 0、終了後マイナス
   func examDaysRemaining(at date: Date) -> Int {
     let today = DashSnapshot.jstDateString(date)

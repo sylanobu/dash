@@ -128,15 +128,18 @@ struct SmallView: View {
         Text("計測中")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
+          .fixedSize(horizontal: true, vertical: false)
       } else {
         Text("今日のタスク")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
+          .fixedSize(horizontal: true, vertical: false)
       }
-      Spacer(minLength: 4)
+      Spacer(minLength: 2)
       Text("残り\(snap.remainingCount)件")
         .font(.system(size: 14, weight: .semibold).monospacedDigit())
         .foregroundStyle(DashColor.ink)
+        .fixedSize(horizontal: true, vertical: false)
     }
     .frame(height: 16)
   }
@@ -162,7 +165,7 @@ struct SmallView: View {
             .buttonStyle(.plain)
             .disabled(next.id == nil)
             .accessibilityLabel("タスクを完了する")
-            TwoLineTitle(material: next.materialText, content: next.title, overdue: next.isOverdue)
+            TwoLineTitle(material: next.materialText, content: next.title)
             Spacer(minLength: 0)
           }
           .padding(.horizontal, 6)
@@ -172,7 +175,7 @@ struct SmallView: View {
         HStack(alignment: .bottom, spacing: 4) {
           StatsTwoLines(snap: snap, now: now)
           Spacer(minLength: 0)
-          TaskTimerControl(snap: snap, task: next, size: 32)
+          TaskTimerControl(snap: snap, task: next, size: 32, hitWidth: 32)
         }
         .frame(height: 38, alignment: .bottom)
       }
@@ -209,7 +212,7 @@ struct SmallView: View {
       HStack(alignment: .bottom, spacing: 4) {
         StatsTwoLines(snap: snap, now: now)
         Spacer(minLength: 0)
-        TimerControlPair(timer: snap.timer, size: 32)
+        TimerControlPair(timer: snap.timer, size: 32, hitWidth: 32)
       }
       .frame(height: 30, alignment: .bottom)
     }
@@ -272,7 +275,7 @@ struct MediumView: View {
 
   private var runningBody: some View {
     VStack(alignment: .leading, spacing: 0) {
-      // 題名帯24
+      // 題名帯24（右の残り件数は統計帯と重複するので出さない）
       HStack(spacing: 6) {
         LiveDot(paused: snap.timer.isPaused)
         OneLineTitle(
@@ -282,9 +285,6 @@ struct MediumView: View {
           weight: .semibold
         )
         Spacer(minLength: 4)
-        Text("残り\(snap.remainingCount)件")
-          .font(.system(size: 11.5).monospacedDigit())
-          .foregroundStyle(DashColor.slate)
       }
       .frame(height: 24)
       // 経過帯54
@@ -324,9 +324,20 @@ struct MediumView: View {
     .frame(maxWidth: .infinity)
   }
 
+  /// 全完了は見出しのみ（統計行は出さない）
+  private var allDoneHeader: some View {
+    HStack(spacing: 6) {
+      Text("今日のタスク")
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(DashColor.ink)
+      Spacer(minLength: 4)
+    }
+    .frame(height: 20)
+  }
+
   private var allDoneBody: some View {
     VStack(alignment: .leading, spacing: 6) {
-      header
+      allDoneHeader
       GlassCard {
         HStack(alignment: .top, spacing: 12) {
           VStack(alignment: .leading, spacing: 2) {
@@ -468,13 +479,14 @@ struct LargeView: View {
     }
   }
 
-  /// カード内180ptを 残り行→完了済み→教材別実績→次の予定 の順で埋める
+  /// カード内180ptを 残り行→完了済み→教材別実績→次の予定 の順で埋める。
+  /// 余りは残り行を最大40ptまで伸ばして吸収し、それでも余れば
+  /// ブロックを上下中央に置く（カード下半分を空けない）。
   private var runningCardContent: some View {
     let remaining = snap.remainingTasks.filter { $0.id != snap.timer.taskId }
-    let rowHeight: CGFloat = remaining.count >= 5 ? 30 : (remaining.count == 4 ? 34 : 36)
+    let baseRowHeight: CGFloat = remaining.count >= 5 ? 30 : (remaining.count == 4 ? 34 : 36)
     let shownRemaining = Array(remaining.prefix(6))
-    let remainingHeight = rowHeight * CGFloat(shownRemaining.count)
-    var budget = 180 - remainingHeight
+    var budget = 180 - baseRowHeight * CGFloat(shownRemaining.count)
     let completed = snap.recentCompletedList
     var completedRows = 0
     if !completed.isEmpty, budget >= 16 + 26 {
@@ -487,7 +499,19 @@ struct LargeView: View {
       budget -= 16 + CGFloat(materialRows) * 24
     }
     let showNext = snap.nextEvent(at: now) != nil && budget >= 24
+    if showNext { budget -= 24 }
+    // 余りを残り行へ配る（最大40pt）
+    var rowHeight = baseRowHeight
+    if !shownRemaining.isEmpty, budget > 0 {
+      let stretch = min(budget / CGFloat(shownRemaining.count), 40 - baseRowHeight)
+      if stretch > 0 {
+        rowHeight += stretch
+        budget -= stretch * CGFloat(shownRemaining.count)
+      }
+    }
+    let topPad: CGFloat = budget > 8 ? budget / 2 : 0
     return VStack(alignment: .leading, spacing: 0) {
+      if topPad > 0 { Spacer().frame(height: topPad) }
       ForEach(Array(shownRemaining.enumerated()), id: \.offset) { _, task in
         TaskRow(snap: snap, task: task, height: rowHeight)
       }
@@ -583,7 +607,7 @@ struct LargeView: View {
 
 // MARK: - 共通の行
 
-/// タスク1行（チェック20・題名1行・▶26）。行全体がタップ判定
+/// タスク1行（チェック20・題名1行・▶24）。行全体がタップ判定
 struct TaskRow: View {
   var snap: DashSnapshot
   var task: DashSnapshot.Task
@@ -604,7 +628,7 @@ struct TaskRow: View {
         }
         .contentShape(Rectangle())
       }
-      TaskTimerControl(snap: snap, task: task, size: 26, hitHeight: height)
+      TaskTimerControl(snap: snap, task: task, size: 24, hitHeight: height)
     }
     .frame(height: height)
   }

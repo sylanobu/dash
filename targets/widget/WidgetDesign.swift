@@ -112,6 +112,8 @@ struct MarkButton: View {
   var filled: Bool = true
   /// タップ判定の高さ（行内では行高に収める）
   var hitHeight: CGFloat = 44
+  /// タップ判定の幅（小ウィジェット等、幅が足りない場所では見た目幅に寄せる）
+  var hitWidth: CGFloat = 44
   /// 黒地（Dynamic Island 展開）では ❚❚■ を白の半透明円にする
   var onDark: Bool = false
 
@@ -123,10 +125,10 @@ struct MarkButton: View {
           .frame(width: size, height: size)
       }
       Image(systemName: mark.systemName)
-        .font(.system(size: size * 0.42, weight: .semibold))
+        .font(.system(size: size * 0.40, weight: .semibold))
         .foregroundStyle(filled ? Color.white : DashColor.blue)
     }
-    .frame(width: max(44, size), height: max(size, hitHeight))
+    .frame(width: max(hitWidth, size), height: max(size, hitHeight))
     .contentShape(Rectangle())
   }
 
@@ -136,12 +138,12 @@ struct MarkButton: View {
   }
 }
 
-/// 題名の2行表示（教材名は小さく細く／内容は13pt semibold）。
-/// 期限超過は内容を朱にする。長い題名は0.75倍まで縮小→省略。
+/// 題名の2行表示（教材名は小さく細く／内容は13pt semibold・墨色）。
+/// 期限超過の朱はリスト行（中・大）の題名にだけ適用し、小カードの
+/// 内容は墨色のままにする。長い題名は0.75倍まで縮小→省略。
 struct TwoLineTitle: View {
   var material: String
   var content: String
-  var overdue: Bool = false
   var contentSize: CGFloat = 13
 
   var body: some View {
@@ -155,7 +157,7 @@ struct TwoLineTitle: View {
       }
       Text(content)
         .font(.system(size: contentSize, weight: .semibold))
-        .foregroundStyle(overdue ? DashColor.vermilion : DashColor.ink)
+        .foregroundStyle(DashColor.ink)
         .lineLimit(1)
         .minimumScaleFactor(0.75)
     }
@@ -170,19 +172,26 @@ struct OneLineTitle: View {
   var size: CGFloat = 13
   var weight: Font.Weight = .regular
   var color: Color = DashColor.ink
+  /// 教材名を薄くするか（LA は教材│内容を同色・同太さで統一する）
+  var materialDimmed: Bool = true
+
+  private var materialColor: Color {
+    if overdue { return DashColor.vermilion }
+    return materialDimmed ? color.opacity(0.72) : color
+  }
 
   var body: some View {
     HStack(spacing: 0) {
       if !material.isEmpty {
         Text(material)
           .font(.system(size: size, weight: weight))
-          .foregroundStyle(overdue ? DashColor.vermilion : color.opacity(0.72))
+          .foregroundStyle(materialColor)
           .lineLimit(1)
           .minimumScaleFactor(0.75)
           .layoutPriority(0)
         Text("│")
           .font(.system(size: size, weight: weight))
-          .foregroundStyle(overdue ? DashColor.vermilion : color.opacity(0.72))
+          .foregroundStyle(materialColor)
           .layoutPriority(1)
       }
       Text(content)
@@ -218,6 +227,8 @@ struct StatsTwoLines: View {
         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
         .foregroundStyle(DashColor.ink)
     }
+    // 小ウィジェットでボタンと並んでも省略されないよう幅を確保する
+    .fixedSize(horizontal: true, vertical: false)
   }
 }
 
@@ -248,14 +259,15 @@ struct ElapsedLiveText: View {
 struct TaskTimerControl: View {
   var snap: DashSnapshot
   var task: DashSnapshot.Task
-  var size: CGFloat = 26
+  var size: CGFloat = 24
   var hitHeight: CGFloat = 44
+  var hitWidth: CGFloat = 44
 
   var body: some View {
     if snap.timer.state == "running" {
       if let taskId = snap.timer.taskId, taskId == task.id {
         Button(intent: PauseTimerIntent()) {
-          MarkButton(mark: .pause, size: size, hitHeight: hitHeight)
+          MarkButton(mark: .pause, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("タイマーを一時停止する")
@@ -263,14 +275,14 @@ struct TaskTimerControl: View {
     } else if snap.timer.isPaused {
       if let taskId = snap.timer.taskId, taskId == task.id {
         Button(intent: ResumeTimerIntent()) {
-          MarkButton(mark: .play, size: size, hitHeight: hitHeight)
+          MarkButton(mark: .play, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("タイマーを再開する")
       }
     } else {
       Button(intent: StartTimerIntent(taskID: task.id)) {
-        MarkButton(mark: .play, size: size, hitHeight: hitHeight)
+        MarkButton(mark: .play, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
       }
       .buttonStyle(.plain)
       .disabled(task.id == nil)
@@ -284,24 +296,25 @@ struct TimerControlPair: View {
   var timer: DashSnapshot.Timer
   var size: CGFloat = 32
   var hitHeight: CGFloat = 44
+  var hitWidth: CGFloat = 44
 
   var body: some View {
     HStack(spacing: 4) {
       if timer.isPaused {
         Button(intent: ResumeTimerIntent()) {
-          MarkButton(mark: .play, size: size, hitHeight: hitHeight)
+          MarkButton(mark: .play, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("タイマーを再開する")
       } else {
         Button(intent: PauseTimerIntent()) {
-          MarkButton(mark: .pause, size: size, hitHeight: hitHeight)
+          MarkButton(mark: .pause, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("タイマーを一時停止する")
       }
       Button(intent: StopTimerIntent()) {
-        MarkButton(mark: .stop, size: size)
+        MarkButton(mark: .stop, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
       }
       .buttonStyle(.plain)
       .accessibilityLabel("タイマーを終了する")
@@ -341,46 +354,36 @@ struct DashStaleView: View {
   }
 }
 
-/// 完了リストの下部をぼかし＋フェードで溶かす表示。
-/// シャープ層とぼかし層（半径3.5）の両方を透明へフェードし、
-/// ぼかし層は左10pt・右6ptはみ出させてチェック端と揃えない。
+/// 完了リストの下部をフェードのみで溶かす表示（ぼかし層なし。
+/// 2026-12-09 本人決定）。遷移は3行目の下3分の1から30ptかけて
+/// 透明へ落とす。
 struct DissolvingList<Row: View>: View {
   var rows: [DashSnapshot.RecentCompleted]
   var rowHeight: CGFloat = 26
   var maxRows: Int = 4
   @ViewBuilder var row: (DashSnapshot.RecentCompleted) -> Row
 
+  private var shownCount: Int { min(maxRows, rows.count) }
+
   var body: some View {
-    GeometryReader { geo in
-      ZStack(alignment: .topLeading) {
-        list
-          .mask(
-            LinearGradient(
-              stops: [
-                .init(color: .black, location: 0),
-                .init(color: .black, location: 0.62),
-                .init(color: .clear, location: 1),
-              ],
-              startPoint: .top, endPoint: .bottom
-            )
-          )
-        list
-          .frame(width: geo.size.width + 16, alignment: .leading)
-          .offset(x: -10)
-          .blur(radius: 3.5)
-          .mask(
-            LinearGradient(
-              stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .clear, location: 0.5),
-                .init(color: .black, location: 0.72),
-                .init(color: .clear, location: 1),
-              ],
-              startPoint: .top, endPoint: .bottom
-            )
-          )
-      }
-    }
+    let total = rowHeight * CGFloat(max(shownCount, 1))
+    // 3行目の下3分の1（2行＋行高の2/3）から30ptで溶かす
+    let fadeStart = shownCount >= 3
+      ? rowHeight * 2 + rowHeight * 2 / 3
+      : total * 0.6
+    let startLoc = min(1, fadeStart / total)
+    let endLoc = min(1, (fadeStart + 30) / total)
+    list
+      .mask(
+        LinearGradient(
+          stops: [
+            .init(color: .black, location: 0),
+            .init(color: .black, location: startLoc),
+            .init(color: .clear, location: endLoc),
+          ],
+          startPoint: .top, endPoint: .bottom
+        )
+      )
   }
 
   private var list: some View {

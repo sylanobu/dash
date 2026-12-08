@@ -140,6 +140,8 @@ export default function SettingsScreen() {
   const examDays = daysBetween(todayJst(), exam.date);
   // Phase 45: アイコンバッジ（今日の残りタスク数）
   const badgeOn = usePref('badge');
+  // Phase 48 修正: 生活予定（計画）を予定ウィジェットに出すか
+  const widgetLifeOn = usePref('widgetLifeEvents');
   // Phase 46: バッジ許可の状態（iOS 設定でバッジだけオフ等を案内する）
   const [badgeState, setBadgeState] = useState<BadgePermissionState>('unavailable');
   const queue = useOfflineQueue();
@@ -214,6 +216,16 @@ export default function SettingsScreen() {
       removeTimerStartBanner();
     }
     await syncWidgetNow();
+  };
+
+  const onWidgetLifeToggle = async (v: boolean) => {
+    setPref('widgetLifeEvents', v);
+    await syncWidgetNow();
+    flash(
+      v
+        ? '生活予定をウィジェットに表示します'
+        : '生活予定をウィジェットに出しません'
+    );
   };
 
   const onBgCheckToggle = async (v: boolean) => {
@@ -611,6 +623,21 @@ export default function SettingsScreen() {
               contextLabel="試験日"
             />
           </View>
+        </View>
+
+        <View style={[common.card, { marginTop: 14 }]}>
+          <GlassFill radius={26} />
+          <View style={common.cardHead}>
+            <Text style={common.cardTitle}>ウィジェット</Text>
+          </View>
+          <SwitchRow
+            label="生活予定をウィジェットに表示"
+            value={widgetLifeOn}
+            onChange={(v) => void onWidgetLifeToggle(v)}
+          />
+          <Text style={styles.note}>
+            オンにすると、計画カレンダーの生活予定（学校・部活・睡眠など）も予定ウィジェットに出ます。オフのときは生活予定を除いた予定だけを表示します。
+          </Text>
         </View>
 
         <View style={[common.card, { marginTop: 14 }]}>

@@ -137,7 +137,7 @@ struct CountdownSmallView: View {
       if let snap {
         examNameBlock(snap)
           .frame(height: 26)
-        Text(snap.examDateText)
+        Text(snap.examDateTextShort)
           .font(.system(size: 12).monospacedDigit())
           .foregroundStyle(DashColor.slate)
           .frame(height: 14)
@@ -290,15 +290,18 @@ struct CountdownMediumView: View {
         Text("計測中")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
+          .fixedSize(horizontal: true, vertical: false)
       } else {
         Text("今日のタスク")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
+          .fixedSize(horizontal: true, vertical: false)
       }
-      Spacer(minLength: 4)
+      Spacer(minLength: 2)
       Text("残り\(snap.remainingCount)件")
         .font(.system(size: 14, weight: .semibold).monospacedDigit())
         .foregroundStyle(DashColor.ink)
+        .fixedSize(horizontal: true, vertical: false)
     }
     .frame(height: 16)
   }
@@ -336,7 +339,7 @@ struct CountdownMediumView: View {
             .buttonStyle(.plain)
             .disabled(next.id == nil)
             .accessibilityLabel("タスクを完了する")
-            TwoLineTitle(material: next.materialText, content: next.title, overdue: next.isOverdue)
+            TwoLineTitle(material: next.materialText, content: next.title)
             Spacer(minLength: 0)
           }
           .padding(.horizontal, 6)
@@ -346,7 +349,7 @@ struct CountdownMediumView: View {
         HStack(alignment: .bottom, spacing: 4) {
           StatsTwoLines(snap: snap, now: now)
           Spacer(minLength: 0)
-          TaskTimerControl(snap: snap, task: next, size: 32)
+          TaskTimerControl(snap: snap, task: next, size: 32, hitWidth: 32)
         }
         .frame(height: 38, alignment: .bottom)
       }
@@ -366,7 +369,7 @@ struct CountdownMediumView: View {
       HStack(alignment: .bottom, spacing: 4) {
         StatsTwoLines(snap: snap, now: now)
         Spacer(minLength: 0)
-        TimerControlPair(timer: snap.timer, size: 32)
+        TimerControlPair(timer: snap.timer, size: 32, hitWidth: 32)
       }
       .frame(height: 30, alignment: .bottom)
     }

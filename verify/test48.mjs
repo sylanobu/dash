@@ -122,6 +122,10 @@ const tomorrowEvents = buildEventsForDay(events, '2026-12-10', ['共有']);
 check('明日の予定が取れる', tomorrowEvents.length === 1 && tomorrowEvents[0].title === '明日の予定');
 check('addDaysYmd 月跨ぎ', addDaysYmd('2026-12-31', 1) === '2027-01-01');
 check('addDaysYmd +2', addDaysYmd('2026-12-09', 2) === '2026-12-11');
+// 生活予定トグル ON のときは計画も含める（既定 OFF は上の除外チェック）
+const withLife = buildEventsForDay(events, '2026-12-09', ['共有'], true);
+check('生活予定ONで計画が含まれる', withLife.some((e) => e.title === '睡眠'));
+check('生活予定ONでも非表示は漏れない', !withLife.some((e) => e.title === '光昭サッカー'));
 
 if (failures > 0) {
   console.error(`${failures} 件失敗`);

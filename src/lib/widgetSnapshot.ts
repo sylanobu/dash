@@ -147,21 +147,23 @@ export function normalizeExamCountdown(exam?: {
 
 /**
  * 指定日の予定をウィジェット用に整える（Phase 48 で一般化）。
- * 生活ブロック（計画カレンダー）と表示設定で非表示のカレンダーは除き、
- * その日と重なる予定だけを終日→開始時刻順に並べて最大16件。
+ * 表示設定で非表示のカレンダーは除き、その日と重なる予定だけを
+ * 終日→開始時刻順に並べて最大16件。生活ブロック（計画カレンダー）は
+ * includeLifeBlocks が true のときだけ含める（設定トグル、既定 OFF）。
  * 終日の重複（同じ題名＋同じ日）は1件に寄せる（共有カレンダーの
  * 二重表示対策。Phase 48 の既知バグ修正）。
  */
 export function buildEventsForDay(
   events: CalEvent[],
   day: string,
-  hiddenNames: string[] = []
+  hiddenNames: string[] = [],
+  includeLifeBlocks = false
 ): WidgetEventSnap[] {
   const hidden = new Set(hiddenNames);
   const dayStart = Date.parse(`${day}T00:00:00+09:00`);
   const dayEnd = dayStart + 86400000;
   const picked = events
-    .filter((ev) => !isLifeBlock(ev) && !hidden.has(ev.calendar))
+    .filter((ev) => (includeLifeBlocks || !isLifeBlock(ev)) && !hidden.has(ev.calendar))
     .map((ev) => {
       const startISO = toIsoLocal(ev.start);
       let endISO = toIsoLocal(ev.end);
@@ -207,9 +209,10 @@ export function buildEventsForDay(
 export function buildEventsForWidget(
   events: CalEvent[],
   today: string,
-  hiddenNames: string[] = []
+  hiddenNames: string[] = [],
+  includeLifeBlocks = false
 ): WidgetEventSnap[] {
-  return buildEventsForDay(events, today, hiddenNames);
+  return buildEventsForDay(events, today, hiddenNames, includeLifeBlocks);
 }
 
 /** "YYYY-MM-DD" に日数を足す（JST の暦日演算） */

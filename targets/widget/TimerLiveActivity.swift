@@ -31,7 +31,8 @@ struct TimerLiveActivityWidget: Widget {
               content: context.attributes.taskName ?? context.attributes.materialName,
               size: 15,
               weight: .semibold,
-              color: .white
+              color: .white,
+              materialDimmed: false
             )
           }
         }
@@ -80,7 +81,8 @@ struct TimerLockScreenView: View {
           material: taskName == nil ? "" : materialName,
           content: taskName ?? materialName,
           size: 15,
-          weight: .semibold
+          weight: .semibold,
+          materialDimmed: false
         )
         Spacer(minLength: 4)
         if state.isPaused {
