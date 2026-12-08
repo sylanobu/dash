@@ -1,0 +1,38 @@
+name: Widget Previews
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "preview/**"
+      - "targets/widget/**"
+
+jobs:
+  previews:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        working-directory: preview
+        run: xcodegen generate
+
+      - name: Render widget previews
+        working-directory: preview
+        run: |
+          UDID=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "Simulator UDID: $UDID"
+          xcodebuild test \
+            -project WidgetPreviews.xcodeproj \
+            -scheme WidgetPreviews \
+            -destination "id=$UDID" \
+            TEST_RUNNER_PREVIEW_EXPORT_DIR="$PWD/preview-pngs"
+
+      - name: Upload previews
+        uses: actions/upload-artifact@v4
+        with:
+          name: widget-previews
+          path: preview/preview-pngs
