@@ -36,3 +36,8 @@ xcodebuild test -project WidgetPreviews.xcodeproj -scheme WidgetPreviews \
   -destination 'platform=iOS Simulator,name=iPhone 16e' \
   TEST_RUNNER_PREVIEW_EXPORT_DIR="$PWD/preview-pngs"
 ```
+
+Phase 48 (2026-12-09): RenderTests injects widgetFamily per render
+(familyOverride) and covers normal/running/paused/all-done/overdue/
+empty/tomorrow/ended/stale states for tasks, schedule, countdown,
+accessories, and Live Activity surfaces.
