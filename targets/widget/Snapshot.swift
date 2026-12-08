@@ -4,7 +4,7 @@ import Foundation
 // RN 側 src/lib/widgetSnapshot.ts の WidgetSnapshot と形を一致させること。
 // Phase 46 の v2 追加フィールド（task の id 等、timer の recordId/taskId）は
 // 任意項目として読むため、v1 スナップショットもそのまま読める。
-// アプリ側 modules/dash-live-activity/ios/SnapshotModels.swift と同一実装。
+// アプリ側 native-app-intents/SnapshotModels.swift と同一実装。
 struct DashSnapshot: Codable {
   struct Task: Codable {
     var id: String?
@@ -39,6 +39,67 @@ struct DashSnapshot: Codable {
     var recordId: String?
     /// Phase 46: タスク開始タイマーのタスク ID
     var taskId: String?
+    /// Phase 46（一時停止対応）: 記録名・教材・科目（再開で同じ区間を作るため）
+    var name: String?
+    var materialId: String?
+    var material: String?
+    var subject: String?
+    /// 現在区間の開始時刻（epoch ms）
+    var segmentStartedAtEpochMs: Double?
+    /// 完了済み区間の合計 ms（一時停止中は全区間の合計＝凍結した経過）
+    var accumulatedMs: Double?
+    var pausedAtEpochMs: Double?
+
+    var isActive: Bool { state == "running" || state == "paused" }
+    var isPaused: Bool { state == "paused" }
+
+    /// 区間合計 ms（旧フィールド accumulatedSeconds へフォールバック）
+    var accumulatedMsValue: Double {
+      accumulatedMs ?? (accumulatedSeconds ?? 0) * 1000
+    }
+
+    /// 現在区間の開始時刻 ms（旧フィールド startEpochMs へフォールバック）
+    var segmentStartMs: Double {
+      segmentStartedAtEpochMs ?? startEpochMs ?? 0
+    }
+
+    /// 経過表示の起点（区間合計を差し引いた実効開始時刻）
+    var effectiveStartDate: Date {
+      Date(timeIntervalSince1970: (segmentStartMs - accumulatedMsValue) / 1000)
+    }
+
+    /// 表示時刻での経過秒（一時停止中は凍結）
+    func elapsedSeconds(at date: Date) -> Double {
+      switch state {
+      case "running":
+        return accumulatedMsValue / 1000
+          + max(0, date.timeIntervalSince1970 - segmentStartMs / 1000)
+      case "paused":
+        return accumulatedMsValue / 1000
+      default:
+        return 0
+      }
+    }
+
+    var displayName: String {
+      if let materialName, !materialName.isEmpty { return materialName }
+      if let material, !material.isEmpty { return material }
+      if let name, !name.isEmpty { return name }
+      return "学習"
+    }
+  }
+
+  struct Event: Codable {
+    var id: String
+    var title: String
+    var startISO: String
+    var endISO: String
+    var allDay: Bool
+    var location: String?
+    var calendarName: String
+
+    var startDate: Date? { DashSnapshot.parseISODate(startISO) }
+    var endDate: Date? { DashSnapshot.parseISODate(endISO) }
   }
 
   var version: Int
@@ -51,6 +112,85 @@ struct DashSnapshot: Codable {
   var totalMinutesValue: Double
   var doneMinutesValue: Double
   var timer: Timer
+  /// Phase 46: 今日の予定（生活ブロック除く）。旧スナップショットでは欠ける
+  var events: [Event]?
+  /// Phase 46: 試験カウントダウン（旧スナップショットでは欠ける）
+  var examName: String? = nil
+  var examDateISO: String? = nil
+
+  var todaysEvents: [Event] { events ?? [] }
+
+  var examNameValue: String {
+    if let examName, !examName.isEmpty { return examName }
+    return "共テ体験受験"
+  }
+
+  var examDateValue: String {
+    if let examDateISO, DashSnapshot.parseISODate(examDateISO) != nil {
+      return String(examDateISO.prefix(10))
+    }
+    return "2027-01-17"
+  }
+
+  /// 表示日（JST）から試験日までの日数。当日 0、終了後マイナス
+  func examDaysRemaining(at date: Date) -> Int {
+    let today = DashSnapshot.jstDateString(date)
+    guard let from = DashSnapshot.parseISODate(today),
+          let to = DashSnapshot.parseISODate(examDateValue) else {
+      return 0
+    }
+    return Int((to.timeIntervalSince1970 - from.timeIntervalSince1970) / 86400)
+  }
+
+  func examCountdownText(at date: Date) -> String {
+    let days = examDaysRemaining(at: date)
+    if days > 0 { return "あと\(days)日" }
+    if days == 0 { return "当日" }
+    return "終了"
+  }
+
+  /// 終了していない予定（表示時刻基準。終日は先頭の並びを保つ）
+  func remainingEvents(at date: Date) -> [Event] {
+    todaysEvents.filter { event in
+      guard let end = event.endDate else { return false }
+      return end > date
+    }
+  }
+
+  /// 時刻つきの残り予定（開始順）
+  func upcomingTimedEvents(at date: Date) -> [Event] {
+    remainingEvents(at: date)
+      .filter { !$0.allDay }
+      .sorted { ($0.startDate ?? .distantFuture) < ($1.startDate ?? .distantFuture) }
+  }
+
+  var allDayEvents: [Event] {
+    todaysEvents.filter { $0.allDay }
+  }
+
+  /// 次の予定（進行中の予定があればそれ）
+  func nextEvent(at date: Date) -> Event? {
+    upcomingTimedEvents(at: date).first
+  }
+
+  static func parseISODate(_ iso: String) -> Date? {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    if let date = formatter.date(from: iso) { return date }
+    // 日付のみ（終日）は JST の0時として読む
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+    let parts = iso.prefix(10).split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 3 else { return nil }
+    return cal.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+  }
+
+  static func hhmm(_ date: Date) -> String {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+    let c = cal.dateComponents([.hour, .minute], from: date)
+    return String(format: "%d:%02d", c.hour ?? 0, c.minute ?? 0)
+  }
 
   var remainingMinutes: Int { Int(remainingMinutesValue.rounded()) }
   var totalMinutes: Int { Int(totalMinutesValue.rounded()) }
@@ -66,6 +206,9 @@ struct DashSnapshot: Codable {
     case totalMinutesValue = "totalMinutes"
     case doneMinutesValue = "doneMinutes"
     case timer
+    case events
+    case examName
+    case examDateISO
   }
 
   var remainingTasks: [Task] {

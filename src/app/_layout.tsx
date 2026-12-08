@@ -11,12 +11,21 @@ import {
   installNotificationHandler,
   refreshMorningNotification,
 } from '../lib/morningNotify';
+import { syncBackgroundCheckSettings } from '../lib/bgCheck';
+import {
+  ensureDeadlineNotifyPermissionOnce,
+  refreshDeadlineNotifications,
+} from '../lib/deadlineNotify';
 import { getQueueItems, loadQueue, pendingOpenRecord } from '../lib/offlineQueue';
 import { loadCalendarVisibility, loadPrefs } from '../lib/prefs';
 import { flushOfflineQueue } from '../lib/resync';
 import { C } from '../lib/theme';
-import { getOpenRecord, setOpenRecordLocal } from '../lib/timerStore';
-import { initWidgetSync, syncWidgetNow } from '../lib/widgetSync';
+import { loadTimerSession } from '../lib/timerStore';
+import {
+  consumeOpenAddTaskRequest,
+  initWidgetSync,
+  syncWidgetNow,
+} from '../lib/widgetSync';
 
 function Gate() {
   const { token, ready } = useAuth();
@@ -36,20 +45,40 @@ function Gate() {
     if (!token) return;
     void (async () => {
       await loadQueue();
-      // 未送信のタイマー開始が残っていれば計測中表示を復元する
-      const pending = pendingOpenRecord();
-      if (pending && !getOpenRecord()) setOpenRecordLocal(pending);
+      // Phase 46: 永続化したタイマーセッション（一時停止含む）を復元し、
+      // 未送信のタイマー開始が残っていれば計測中表示へ寄せる
+      await loadTimerSession(pendingOpenRecord());
       await flushOfflineQueue();
       await ensureMorningNotifyPermissionOnce();
       await refreshMorningNotification();
+      // Phase 46: 締切リマインダー（前日7:00）を張り直す
+      await ensureDeadlineNotifyPermissionOnce();
+      await refreshDeadlineNotifications();
+      // Phase 46: BG 定期チェックのリクエストを張り直す
+      syncBackgroundCheckSettings();
       // Phase 45: ウィジェット／バッジ／Live Activity を最新化する
       await syncWidgetNow();
+      // Phase 46: コントロールセンターの「課題追加」から開かれたら追加フォームへ
+      if (consumeOpenAddTaskRequest()) {
+        router.navigate({
+          pathname: '/(tabs)/kadai',
+          params: { add: '1' },
+        });
+      }
     })();
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
         void flushOfflineQueue();
         void refreshMorningNotification();
+        void refreshDeadlineNotifications();
+        syncBackgroundCheckSettings();
         void syncWidgetNow();
+        if (consumeOpenAddTaskRequest()) {
+          router.navigate({
+            pathname: '/(tabs)/kadai',
+            params: { add: '1' },
+          });
+        }
       }
     });
     const timer = setInterval(() => {
@@ -61,7 +90,7 @@ function Gate() {
       sub.remove();
       clearInterval(timer);
     };
-  }, [token]);
+  }, [token, router]);
 
   if (!ready) {
     return (

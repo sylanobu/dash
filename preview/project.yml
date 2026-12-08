@@ -1,0 +1,54 @@
+name: WidgetPreviews
+options:
+  bundleIdPrefix: work.shirakatahidenobu.musedash.preview
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+targets:
+  PreviewApp:
+    type: application
+    platform: iOS
+    sources:
+      - PreviewApp.swift
+    info:
+      path: PreviewApp-Info.plist
+      properties:
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+        UILaunchStoryboardName: ""
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: work.shirakatahidenobu.musedash.preview
+        TARGETED_DEVICE_FAMILY: "1"
+  PreviewTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - RenderTests.swift
+      - ../targets/widget/Snapshot.swift
+      - ../targets/widget/AppGroupResolver.swift
+      - ../targets/widget/TasksWidget.swift
+      - ../targets/widget/ScheduleWidget.swift
+      - ../targets/widget/TimerLiveActivity.swift
+      - ../targets/widget/TimerActivityAttributes.swift
+      - ../targets/widget/WidgetIntents.swift
+      - ../targets/widget/WidgetActionStore.swift
+    dependencies:
+      - target: PreviewApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: work.shirakatahidenobu.musedash.preview.tests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/PreviewApp.app/PreviewApp
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  WidgetPreviews:
+    build:
+      targets:
+        PreviewApp: all
+        PreviewTests: [test]
+    test:
+      targets:
+        - PreviewTests

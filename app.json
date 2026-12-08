@@ -22,7 +22,15 @@
         ]
       },
       "infoPlist": {
-        "NSSupportsLiveActivities": true
+        "NSSupportsLiveActivities": true,
+        "BGTaskSchedulerPermittedIdentifiers": [
+          "work.shirakatahidenobu.musedash.refresh",
+          "work.shirakatahidenobu.musedash.processing"
+        ],
+        "UIBackgroundModes": [
+          "fetch",
+          "processing"
+        ]
       }
     },
     "android": {
@@ -48,8 +56,14 @@
           "remindersPermission": "リマインダーへのアクセスは使用しません"
         }
       ],
-      "expo-notifications",
-      "@bacons/apple-targets"
+      [
+        "expo-notifications",
+        {
+          "enableRemoteNotifications": false
+        }
+      ],
+      "@bacons/apple-targets",
+      "./plugins/with-dash-app-intents.js"
     ],
     "extra": {
       "router": {

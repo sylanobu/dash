@@ -1,16 +1,33 @@
 import { Platform } from 'react-native';
 import { DashData, fetchData, getApiToken } from './api';
+import { getCalData, refreshCalWeek, subscribeCalData } from './calStore';
 import { API_BASE } from './config';
+import { mondayOf, todayJst } from './date';
+import { scheduleDeadlineRefresh } from './deadlineNotify';
 import { pendingOpenRecord, runMutation } from './offlineQueue';
-import { prefEnabled } from './prefs';
+import { examCountdown, prefEnabled } from './prefs';
 import {
+  clearTimerSession,
   getOpenRecord,
+  getTimerSession,
   setOpenRecordLocal,
+  setTimerSession,
   subscribeOpenRecord,
   syncOpenRecord,
 } from './timerStore';
-import { parsePendingActions, planFlush } from './widgetQueue';
-import { WidgetSnapshot, buildWidgetSnapshot } from './widgetSnapshot';
+import { TimerSession } from './timerSessionPlan';
+import {
+  WidgetPendingAction,
+  parsePendingActions,
+  planFlushDetailed,
+} from './widgetQueue';
+import {
+  WidgetEventSnap,
+  WidgetSnapshot,
+  WidgetTimerSnap,
+  buildEventsForWidget,
+  buildWidgetSnapshot,
+} from './widgetSnapshot';
 
 /**
  * ウィジェット／Live Activity／バッジへの同期（Phase 45 + Phase 46）。
@@ -32,6 +49,7 @@ const CODED_GROUP_ID = 'group.work.shirakatahidenobu.musedash';
 const SNAPSHOT_KEY = 'dashWidgetSnapshot';
 const AUTH_KEY = 'dashWidgetAuth';
 const PENDING_KEY = 'dashWidgetPendingActions';
+const OPEN_ADD_KEY = 'dashOpenAddTask';
 
 type ExtensionStorageCtor = new (appGroup: string) => {
   set(key: string, value?: string): void;
@@ -45,7 +63,15 @@ function extensionStorageCtor() {
   if (extCtorCache !== undefined) return extCtorCache;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    extCtorCache = require('@bacons/apple-targets').ExtensionStorage;
+    const ctor = require('@bacons/apple-targets').ExtensionStorage;
+    if (typeof ctor !== 'function') {
+      extCtorCache = null;
+      return extCtorCache;
+    }
+    // ネイティブ側が無いランタイム（Expo Go 等）では生成時に落ちる
+    // 場合があるため、ここで一度だけ生成できるか確かめる。
+    new ctor(CODED_GROUP_ID);
+    extCtorCache = ctor;
   } catch {
     extCtorCache = null;
   }
@@ -148,8 +174,59 @@ function writeAuth(): void {
   if (!token) return;
   writeGroupValue(
     AUTH_KEY,
-    JSON.stringify({ token, apiBase: API_BASE, badge: prefEnabled('badge') })
+    JSON.stringify({
+      token,
+      apiBase: API_BASE,
+      badge: prefEnabled('badge'),
+      timerStartNotify: prefEnabled('timerStartNotify'),
+    })
   );
+}
+
+/**
+ * ウィジェット側が書いたスナップショットのタイマー状態を
+ * アプリのセッションへ取り込む（一時停止・再開・終了の反映）。
+ * スナップショットがセッションより新しい場合だけ取り込む。
+ */
+function applySnapshotTimer(): boolean {
+  const json = readGroupValue(SNAPSHOT_KEY);
+  if (!json) return false;
+  let snap: WidgetSnapshot;
+  try {
+    snap = JSON.parse(json) as WidgetSnapshot;
+  } catch {
+    return false;
+  }
+  if (!snap || snap.date !== todayJst()) return false;
+  const session = getTimerSession();
+  if (session && snap.updatedAtEpochMs <= session.updatedAtMs) return false;
+  const t: WidgetTimerSnap = snap.timer;
+  if (t.state === 'idle') {
+    if (session) {
+      clearTimerSession();
+      return true;
+    }
+    return false;
+  }
+  const next: TimerSession = {
+    state: t.state,
+    recordId: t.recordId,
+    name: t.name,
+    materialId: t.materialId,
+    material: t.material,
+    subject: t.subject,
+    ...(t.taskId ? { taskId: t.taskId } : {}),
+    segmentStartedAtMs: t.segmentStartedAtEpochMs,
+    accumulatedMs: t.accumulatedMs,
+    firstStartedAtMs:
+      session && session.name === t.name
+        ? session.firstStartedAtMs
+        : t.segmentStartedAtEpochMs - t.accumulatedMs,
+    ...(t.state === 'paused' ? { pausedAtMs: t.pausedAtEpochMs } : {}),
+    updatedAtMs: snap.updatedAtEpochMs,
+  };
+  setTimerSession(next);
+  return true;
 }
 
 /**
@@ -164,30 +241,34 @@ async function flushWidgetActions(): Promise<number> {
     return 0;
   }
   const run = (async (): Promise<number> => {
-    const actions = parsePendingActions(readGroupValue(PENDING_KEY));
-    if (actions.length === 0) return 0;
-    const ops = planFlush(actions);
-    const doneIds = new Set<string>();
+    const actions: WidgetPendingAction[] = parsePendingActions(
+      readGroupValue(PENDING_KEY)
+    );
+    const { ops, handledActionIds } = planFlushDetailed(actions);
     for (const op of ops) {
       try {
         await runMutation(op.kind, op.payload, op.label);
       } catch {
         /* 恒久失敗は落とす（再同期でサーバー真値へ寄せる） */
       }
-      doneIds.add(op.actionId);
     }
-    // 送信中にウィジェット側で増えた分を消さないよう読み直して差し引く
-    const now = parsePendingActions(readGroupValue(PENDING_KEY));
-    const rest = now.filter((a) => !doneIds.has(a.actionId));
-    if (rest.length === 0) {
-      removeGroupValue(PENDING_KEY);
-    } else {
-      writeGroupValue(PENDING_KEY, JSON.stringify(rest));
+    if (actions.length > 0) {
+      const doneIds = new Set(handledActionIds);
+      // 送信中にウィジェット側で増えた分を消さないよう読み直して差し引く
+      const now = parsePendingActions(readGroupValue(PENDING_KEY));
+      const rest = now.filter((a) => !doneIds.has(a.actionId));
+      if (rest.length === 0) {
+        removeGroupValue(PENDING_KEY);
+      } else {
+        writeGroupValue(PENDING_KEY, JSON.stringify(rest));
+      }
     }
+    // ウィジェット側の一時停止・再開・終了をセッションへ反映する
+    const applied = applySnapshotTimer();
     // オフラインで未送信のタイマー開始が残れば計測中表示を復元する
     const pending = pendingOpenRecord();
     if (pending && !getOpenRecord()) setOpenRecordLocal(pending);
-    return ops.length;
+    return ops.length + (applied ? 1 : 0);
   })();
   flushing = run.then(
     () => undefined,
@@ -204,6 +285,8 @@ async function flushWidgetActions(): Promise<number> {
 export function noteDashData(d: DashData): void {
   lastData = d;
   scheduleWrite();
+  // Phase 46: 締切リマインダーを最新データで張り直す（完了で消える）
+  scheduleDeadlineRefresh(d);
 }
 
 function scheduleWrite(): void {
@@ -236,7 +319,14 @@ async function writeSnapshot(): Promise<void> {
         /* 取得できなければ最後の既知データで書く */
       }
     }
-    const snap = buildWidgetSnapshot(lastData, getOpenRecord(), Date.now());
+    const snap = buildWidgetSnapshot(
+      lastData,
+      getOpenRecord(),
+      Date.now(),
+      currentEvents(),
+      getTimerSession(),
+      examCountdown()
+    );
     writeAuth();
     writeGroupValue(SNAPSHOT_KEY, JSON.stringify(snap));
     reloadWidgets();
@@ -323,6 +413,8 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
     if (!la.areLiveActivitiesEnabled()) return;
     const t = snap.timer;
     if (t.state === 'idle') {
+      // Phase 46: タイマーが無い状態では開始バナーも残さない
+      la.removeTimerStartNotification();
       if (activityId || la.getTimerActivityCount() > 0) {
         await la.endTimerActivity();
       }
@@ -331,8 +423,8 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
       activityStartMs = 0;
       return;
     }
-    const startEpochMs = t.state === 'running' ? t.startEpochMs : Date.now();
-    const accumulated = t.accumulatedSeconds;
+    const startEpochMs = t.segmentStartedAtEpochMs;
+    const accumulated = t.accumulatedMs / 1000;
     const taskId = t.taskId ?? '';
     // ウィジェット側が開始した Activity は材料名と開始時刻が合えば採用する
     if (!activityId && la.getTimerActivityCount() > 0) {
@@ -360,6 +452,18 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
       );
       activityMaterial = t.materialName;
       activityStartMs = startEpochMs;
+      if (t.state === 'paused') {
+        // 開始直後は計測中表示のため、一時停止状態へ寄せる
+        await la.updateTimerActivity(
+          true,
+          startEpochMs,
+          accumulated,
+          snap.remainingCount,
+          snap.doneMinutes,
+          snap.totalMinutes,
+          taskId
+        );
+      }
       return;
     }
     const ok = await la.updateTimerActivity(
@@ -389,12 +493,22 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
   }
 }
 
+/** 今日の予定（生活ブロック除く）を calStore の現在データから作る */
+function currentEvents(): WidgetEventSnap[] {
+  const today = lastData?.today ?? todayJst();
+  return buildEventsForWidget(getCalData()?.events ?? [], today);
+}
+
 /** 起動時に一度だけ呼ぶ: タイマー変化への追従を開始する */
 export function initWidgetSync(): void {
   if (started || Platform.OS !== 'ios') return;
   started = true;
   subscribeOpenRecord(() => {
     void writeSnapshot();
+  });
+  // Phase 46: カレンダー取得・編集のたびに予定ウィジェットへ反映する
+  subscribeCalData(() => {
+    scheduleWrite();
   });
 }
 
@@ -414,6 +528,10 @@ export async function syncWidgetNow(): Promise<void> {
   } catch {
     /* 取得できなければ最後の既知データで書く */
   }
+  // Phase 46: 今日の予定を最新化してから書く（予定ウィジェット用）
+  await refreshCalWeek(mondayOf(lastData?.today ?? todayJst())).catch(
+    () => false
+  );
   await writeSnapshot();
 }
 
@@ -421,15 +539,30 @@ export async function syncWidgetNow(): Promise<void> {
 export async function clearWidgetSnapshot(): Promise<void> {
   if (Platform.OS !== 'ios') return;
   lastData = null;
+  clearTimerSession();
   try {
-    const snap = buildWidgetSnapshot(null, null, Date.now());
+    const snap = buildWidgetSnapshot(null, null, Date.now(), [], null, examCountdown());
     writeGroupValue(SNAPSHOT_KEY, JSON.stringify(snap));
     removeGroupValue(AUTH_KEY);
     removeGroupValue(PENDING_KEY);
+    removeGroupValue(OPEN_ADD_KEY);
     reloadWidgets();
     await syncBadge(snap);
     await syncLiveActivity(snap);
   } catch {
     /* noop */
   }
+}
+
+/**
+ * コントロールセンターの「課題追加」から開かれたかを確認する。
+ * 直近2分以内の要求だけを有効とし、読んだら消す。
+ */
+export function consumeOpenAddTaskRequest(): boolean {
+  if (Platform.OS !== 'ios') return false;
+  const raw = readGroupValue(OPEN_ADD_KEY);
+  if (!raw) return false;
+  removeGroupValue(OPEN_ADD_KEY);
+  const at = Number(raw);
+  return Number.isFinite(at) && Date.now() - at < 120000;
 }

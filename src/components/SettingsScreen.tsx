@@ -18,6 +18,16 @@ import {
 } from '../lib/calStore';
 import { setEventKitEnabled, useCalSource } from '../lib/calSource';
 import {
+  getBackgroundCheckState,
+  runBackgroundCheckNow,
+  syncBackgroundCheckSettings,
+} from '../lib/bgCheck';
+import {
+  refreshDeadlineNotifications,
+  useDeadlineNotifyState,
+} from '../lib/deadlineNotify';
+import { removeTimerStartBanner } from '../lib/timerStartNotify';
+import {
   getNotifyPermission,
   refreshMorningNotification,
   requestNotifyPermission,
@@ -36,17 +46,21 @@ import {
 } from '../lib/offlineQueue';
 import { flushOfflineQueue, requestResync, useResyncHandler } from '../lib/resync';
 import { clearAppCache } from '../lib/cacheClear';
-import { mondayOf, todayJst } from '../lib/date';
+import { daysBetween, mondayOf, todayJst } from '../lib/date';
 import {
   isCalendarHidden,
+  setBgIntervalMinutes,
   setCalendarHidden,
+  setExamCountdown,
   setPref,
+  useBgIntervalMinutes,
+  useExamCountdown,
   useHiddenCalendars,
   usePref,
   useShownCalendars,
 } from '../lib/prefs';
 import { C, FONT, common } from '../lib/theme';
-import { Popup, SwitchRow } from './fields';
+import { DateField, Input, Popup, Seg, SwitchRow } from './fields';
 import { DelConfirm } from './EditPopups';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
 import { BUILD_DATE_ISO } from '../lib/version';
@@ -111,6 +125,19 @@ export default function SettingsScreen() {
   const calSource = useCalSource();
   const morningOn = usePref('morningNotify');
   const notifyState = useMorningNotifyState();
+  // Phase 46: 締切リマインダー（前日7:00）
+  const deadlineOn = usePref('deadlineNotify');
+  const deadlineState = useDeadlineNotifyState();
+  // Phase 46: タイマー開始バナーと BG 定期チェック
+  const timerStartOn = usePref('timerStartNotify');
+  const bgCheckOn = usePref('bgCheck');
+  const bgInterval = useBgIntervalMinutes();
+  const [bgState, setBgState] = useState(() => getBackgroundCheckState());
+  const [bgChecking, setBgChecking] = useState(false);
+  // Phase 46: 試験カウントダウン（ウィジェット用）
+  const exam = useExamCountdown();
+  const [examNameText, setExamNameText] = useState(() => exam.name);
+  const examDays = daysBetween(todayJst(), exam.date);
   // Phase 45: アイコンバッジ（今日の残りタスク数）
   const badgeOn = usePref('badge');
   // Phase 46: バッジ許可の状態（iOS 設定でバッジだけオフ等を案内する）
@@ -124,6 +151,8 @@ export default function SettingsScreen() {
     void initCalendarSource();
     void getNotifyPermission();
     void refreshMorningNotification();
+    void refreshDeadlineNotifications();
+    void Promise.resolve().then(() => setBgState(getBackgroundCheckState()));
     void getBadgePermissionState().then(setBadgeState);
   }, []);
 
@@ -157,6 +186,77 @@ export default function SettingsScreen() {
       }
     }
     await refreshMorningNotification();
+  };
+
+  const onDeadlineToggle = async (v: boolean) => {
+    setPref('deadlineNotify', v);
+    if (v) {
+      const p = await requestNotifyPermission();
+      if (p === 'denied') {
+        flash('通知の許可が必要です。iOS の設定から許可してください');
+      } else if (p === 'unavailable') {
+        flash('この環境では通知は使えません');
+      }
+    }
+    await refreshDeadlineNotifications({ force: true });
+  };
+
+  const onTimerStartToggle = async (v: boolean) => {
+    setPref('timerStartNotify', v);
+    if (v) {
+      const p = await requestNotifyPermission();
+      if (p === 'denied') {
+        flash('通知の許可が必要です。iOS の設定から許可してください');
+      } else if (p === 'unavailable') {
+        flash('この環境では通知は使えません');
+      }
+    } else {
+      removeTimerStartBanner();
+    }
+    await syncWidgetNow();
+  };
+
+  const onBgCheckToggle = async (v: boolean) => {
+    setPref('bgCheck', v);
+    if (v) {
+      const p = await requestNotifyPermission();
+      if (p === 'denied') {
+        flash('通知の許可が必要です。iOS の設定から許可してください');
+      } else if (p === 'unavailable') {
+        flash('この環境では通知は使えません');
+      }
+    }
+    syncBackgroundCheckSettings();
+    setBgState(getBackgroundCheckState());
+  };
+
+  const onBgIntervalChange = (v: string) => {
+    setBgIntervalMinutes(Number(v));
+    syncBackgroundCheckSettings();
+  };
+
+  const saveExamCountdown = (name: string, date: string) => {
+    setExamCountdown(name, date);
+    void syncWidgetNow();
+    flash('試験カウントダウンを保存しました');
+  };
+
+  const doBgCheckNow = async () => {
+    if (bgChecking) return;
+    setBgChecking(true);
+    try {
+      const r = await runBackgroundCheckNow();
+      setBgState(getBackgroundCheckState());
+      if (!r.ok) {
+        flash('確認に失敗しました。接続を確認してください');
+      } else if (r.notified > 0) {
+        flash(`新しいお知らせが ${r.notified} 件ありました`);
+      } else {
+        flash('新しいお知らせはありませんでした');
+      }
+    } finally {
+      setBgChecking(false);
+    }
   };
 
   const onBadgeToggle = async (v: boolean) => {
@@ -362,6 +462,34 @@ export default function SettingsScreen() {
           </Text>
           <View style={{ marginTop: 14 }}>
             <SwitchRow
+              label="締切リマインダー（前日7:00）"
+              value={deadlineOn}
+              onChange={(v) => void onDeadlineToggle(v)}
+            />
+          </View>
+          <Text style={[styles.note, { marginTop: 10 }]}>
+            {deadlineState.permission === 'unavailable'
+              ? 'この環境では通知は使えません（アプリ版のみ）。'
+              : !deadlineOn
+                ? '提出期限の前日 7:00 に、明日が締切の課題を通知します。'
+                : deadlineState.permission === 'denied'
+                  ? '通知の許可がありません。iOS の設定から許可してください。'
+                  : deadlineState.nextFireAt
+                    ? `次回は ${fmtFireAt(deadlineState.nextFireAt)} に通知します（${deadlineState.scheduledCount}件分を予約中）。完了した課題は通知しません。`
+                    : '提出期限の前日 7:00 に、明日が締切の課題を通知します。完了した課題は通知しません。'}
+          </Text>
+          <View style={{ marginTop: 14 }}>
+            <SwitchRow
+              label="タイマー開始の通知"
+              value={timerStartOn}
+              onChange={(v) => void onTimerStartToggle(v)}
+            />
+          </View>
+          <Text style={[styles.note, { marginTop: 10 }]}>
+            ウィジェットやショートカットからタイマーを開始したときに、ロック画面のタイマー表示に加えて通知バナーでも知らせます（音は鳴りません）。アプリを開いている間の開始では出しません。一時停止からの再開では出ず、終了すると消えます。
+          </Text>
+          <View style={{ marginTop: 14 }}>
+            <SwitchRow
               label="バッジ表示"
               value={badgeOn}
               onChange={(v) => void onBadgeToggle(v)}
@@ -377,6 +505,112 @@ export default function SettingsScreen() {
                   ? ' バッジ表示には通知の許可が必要です。'
                   : ''}
           </Text>
+        </View>
+
+        <View style={[common.card, { marginTop: 14 }]}>
+          <GlassFill radius={26} />
+          <View style={common.cardHead}>
+            <Text style={common.cardTitle}>新着チェック</Text>
+          </View>
+          <SwitchRow
+            label="新着チェック"
+            value={bgCheckOn}
+            onChange={(v) => void onBgCheckToggle(v)}
+          />
+          <Text style={[styles.note, { marginTop: 10 }]}>
+            アプリを開いていない間も、銀ペンからのお知らせ・今日のタスクの追加・明日期限の課題・予定の変更を定期的に確認して通知します。実行時刻はiOSが決めるため、数十分〜数時間遅れることがあります。アプリを強制終了すると次に開くまで実行されません。
+          </Text>
+          {!bgState.available ? (
+            <Text style={[styles.note, { marginTop: 10 }]}>
+              この環境では新着チェックは使えません（アプリ版のみ）。
+            </Text>
+          ) : (
+            <>
+              {bgState.refreshStatus !== 'available' ? (
+                <Text style={[styles.note, { marginTop: 10 }]}>
+                  iPhoneの設定でDashの『Appのバックグラウンド更新』をONにしてください。
+                </Text>
+              ) : null}
+              <Text style={[styles.note, { marginTop: 14 }]}>確認の間隔（最短）</Text>
+              <View style={{ marginTop: 8 }}>
+                <Seg
+                  value={String(bgInterval)}
+                  options={[
+                    ['15', '15分'],
+                    ['30', '30分'],
+                    ['60', '1時間'],
+                    ['180', '3時間'],
+                  ]}
+                  onChange={onBgIntervalChange}
+                />
+              </View>
+              <Text style={[styles.note, { marginTop: 12 }]}>
+                {bgState.lastCheckedAt
+                  ? `最終確認：${fmtFireAt(bgState.lastCheckedAt)}`
+                  : '最終確認：まだ確認していません'}
+              </Text>
+              <Btn
+                label={bgChecking ? '確認中…' : '今すぐ確認'}
+                variant="blue"
+                disabled={bgChecking || !bgCheckOn}
+                onPress={() => void doBgCheckNow()}
+                style={{ marginTop: 12 }}
+              />
+              <Text style={[styles.note, { marginTop: 16 }]}>通知履歴</Text>
+              {bgState.history.length === 0 ? (
+                <Text style={[styles.note, { marginTop: 6 }]}>
+                  まだ通知はありません。
+                </Text>
+              ) : (
+                bgState.history.slice(0, 10).map((h, i) => (
+                  <Text key={`${h.at}-${i}`} style={[styles.note, { marginTop: 6 }]}>
+                    ・{fmtFireAt(h.at)} {h.title}
+                    {h.body ? `：${h.body}` : ''}
+                  </Text>
+                ))
+              )}
+            </>
+          )}
+        </View>
+
+        <View style={[common.card, { marginTop: 14 }]}>
+          <GlassFill radius={26} />
+          <View style={common.cardHead}>
+            <Text style={common.cardTitle}>試験カウントダウン</Text>
+          </View>
+          <Text style={styles.note}>
+            ホーム画面・ロック画面のカウントダウンウィジェットに表示します。
+            {examDays > 0
+              ? ` ${exam.name}まであと${examDays}日です。`
+              : examDays === 0
+                ? ` ${exam.name}は当日です。`
+                : ` ${exam.name}は終了しています。`}
+          </Text>
+          <Text style={[styles.note, { marginTop: 14 }]}>試験名</Text>
+          <Input
+            value={examNameText}
+            onChangeText={setExamNameText}
+            onEndEditing={() => saveExamCountdown(examNameText, exam.date)}
+            onBlur={() => saveExamCountdown(examNameText, exam.date)}
+            onSubmitEditing={() => saveExamCountdown(examNameText, exam.date)}
+            placeholder="共テ体験受験"
+            returnKeyType="done"
+            style={{ marginTop: 8 }}
+          />
+          <Btn
+            label="試験名を保存"
+            variant="blue"
+            onPress={() => saveExamCountdown(examNameText, exam.date)}
+            style={{ marginTop: 10 }}
+          />
+          <Text style={[styles.note, { marginTop: 14 }]}>試験日</Text>
+          <View style={{ marginTop: 8 }}>
+            <DateField
+              value={exam.date}
+              onChange={(d) => saveExamCountdown(examNameText, d)}
+              contextLabel="試験日"
+            />
+          </View>
         </View>
 
         <View style={[common.card, { marginTop: 14 }]}>

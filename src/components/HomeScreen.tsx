@@ -41,7 +41,15 @@ import {
   setOpenRecordLocal,
   syncOpenRecord,
   useOpenRecord,
+  useTimerSession,
 } from '../lib/timerStore';
+import {
+  pauseTimer,
+  resumeTimer,
+  startTimer,
+  stopTimer,
+} from '../lib/timerOps';
+import { TimerSession, timerElapsedMs } from '../lib/timerSessionPlan';
 import { hapticLight, hapticSelection, hapticSuccess } from '../lib/haptics';
 import { requestResync, useResyncHandler } from '../lib/resync';
 import { noteDashData } from '../lib/widgetSync';
@@ -81,6 +89,33 @@ export function Elapsed({
     return () => clearInterval(id);
   }, []);
   const sec = (nowMs - Date.parse(startIso)) / 1000;
+  return (
+    <Text
+      style={[
+        styles.elapsed,
+        fontSize ? { fontSize, lineHeight: Math.round(fontSize * 1.15) } : null,
+      ]}
+    >
+      {fmtElapsed(sec)}
+    </Text>
+  );
+}
+
+/** Phase 46: セッション全体の経過表示（区間合計＋現在区間。一時停止中は凍結） */
+export function SessionElapsed({
+  session,
+  fontSize,
+}: {
+  session: TimerSession;
+  fontSize?: number;
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (session.state !== 'running') return;
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [session.state, session.segmentStartedAtMs]);
+  const sec = timerElapsedMs(session, nowMs) / 1000;
   return (
     <Text
       style={[
@@ -164,7 +199,7 @@ export default function HomeScreen() {
   const { width: winW } = useWindowDimensions();
   // 計測中セッションは全画面共通の単一ストアから読む（Phase 7）
   const open = useOpenRecord();
-  const startPromiseRef = React.useRef<Promise<void> | null>(null);
+  const session = useTimerSession();
 
   // Phase 45: ウィジェット／バッジ／Live Activity へ最新データを渡す
   useEffect(() => {
@@ -215,24 +250,43 @@ export default function HomeScreen() {
   // （Phase 18 で終了サウンドはユーザー判断により廃止。音は鳴らさない）
   // 計測中レコード名と一致するタスクの est を目標にする。前面表示中のみ
   // （この画面がマウントされている間だけタイマーが生きる）。
-  const openId = open?.id;
-  const openStart = open?.start;
-  const openName = open?.name;
+  const sessionRecordId = session?.recordId;
+  const sessionState = session?.state;
+  const sessionName = session?.name;
+  const sessionSegmentStart = session?.segmentStartedAtMs;
+  const sessionAccumulated = session?.accumulatedMs;
   useEffect(() => {
-    if (!openId || !openStart || !openName || !data) return;
+    if (
+      !sessionRecordId ||
+      sessionState !== 'running' ||
+      !sessionName ||
+      sessionSegmentStart == null ||
+      sessionAccumulated == null ||
+      !data
+    )
+      return;
     const task =
-      data.todayTasks.find((t) => t.title === openName) ||
-      data.kadai.find((t) => t.title === openName);
+      data.todayTasks.find((t) => t.title === sessionName) ||
+      data.kadai.find((t) => t.title === sessionName);
     const est = task?.est;
     if (!est) return;
-    const remainMs = est * 60000 - (Date.now() - Date.parse(openStart));
+    const elapsed =
+      sessionAccumulated + Math.max(0, Date.now() - sessionSegmentStart);
+    const remainMs = est * 60000 - elapsed;
     if (remainMs <= 0) return;
     const id = setTimeout(() => {
-      if (getOpenRecord()?.id !== openId) return; // 既に停止済みなら何もしない
+      if (getOpenRecord()?.id !== sessionRecordId) return; // 既に停止済みなら何もしない
       hapticSuccess();
     }, remainMs);
     return () => clearTimeout(id);
-  }, [openId, openStart, openName, data]);
+  }, [
+    sessionRecordId,
+    sessionState,
+    sessionName,
+    sessionSegmentStart,
+    sessionAccumulated,
+    data,
+  ]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -295,74 +349,54 @@ export default function HomeScreen() {
   );
 
   /**
-   * タイマー開始（描画優先）: サーバー応答を待たず、一時レコードで即座に
-   * 実行中表示へ切り替える。API は裏で実行し、成功したら実 ID に差し替えて
-   * 再取得で整合、失敗したら開始前の状態へ戻してトーストで知らせる。
-   * ▶ ボタン・タスク行・フォーカス画面の全経路がここを通る。
+   * タイマー操作（Phase 46: 開始・一時停止・再開・終了）。
+   * 実処理は timerOps（セグメントモデル＋直列化＋失敗時ロールバック）。
+   * 一時停止中は記録行が閉じ、再開で新しい行が始まる。
    */
+  const insertClosed = useCallback((closed: DashRecord) => {
+    setData((d) =>
+      d
+        ? {
+            ...d,
+            todayRecords: [
+              closed,
+              ...d.todayRecords.filter((r) => r.id !== closed.id),
+            ],
+          }
+        : d
+    );
+  }, []);
+
   const start = useCallback(
-    (name: string, materialId?: string | null, material?: string, subject?: string) => {
-      if (startPromiseRef.current) return;
-      if (getOpenRecord()) {
-        flash('計測中です。止めてから開始してください');
-        return;
-      }
-      const temp: DashRecord = {
-        id: `temp-${Date.now()}`,
-        name,
-        start: nowIsoJst(),
-        end: null,
-        memo: '',
-        materialId: materialId ?? null,
-        material: material || '',
-        subject: subject || '',
-      };
-      setOpenRecordLocal(temp);
+    async (
+      name: string,
+      materialId?: string | null,
+      material?: string,
+      subject?: string,
+      taskId?: string
+    ) => {
       hapticSelection(); // Phase 10: 開始の触覚
       setFreeName('');
       setSel('');
       setFreeSubject('');
-      const p = (async () => {
-        try {
-          // Phase 44: キュー経由。未送信の間は一時レコードのまま計測を続け、
-          // 送信時に実開始時刻へ直される
-          const r = await runMutation<{ id: string }>(
-            'recordStart',
-            {
-              name,
-              materialId: materialId ?? null,
-              subject: subject || '',
-              tempId: temp.id,
-              startedAt: temp.start as string,
-              material: material || '',
-            },
-            'タイマー開始'
-          );
-          if (r.status === 'queued') {
-            flash('オフラインのため、接続が戻ったら送信します');
-            return;
-          }
-          if (r.value?.id && getOpenRecord()?.id === temp.id) {
-            setOpenRecordLocal({ ...temp, id: r.value.id });
-          }
-          flash('タイマーを開始しました');
-          load();
-        } catch {
-          if (getOpenRecord()?.id === temp.id) setOpenRecordLocal(null);
-          flash('開始に失敗しました');
-        }
-      })();
-      startPromiseRef.current = p;
-      void p.finally(() => {
-        if (startPromiseRef.current === p) startPromiseRef.current = null;
-      });
+      const r = await startTimer({ name, materialId, material, subject, taskId });
+      if (r.status === 'blocked' || r.status === 'failed') {
+        flash(r.message || '開始に失敗しました');
+        return;
+      }
+      if (r.status === 'queued') {
+        flash('オフラインのため、接続が戻ったら送信します');
+        return;
+      }
+      flash('タイマーを開始しました');
+      load();
     },
     [flash, load]
   );
 
   const startTask = useCallback(
     (item: DashTask) => {
-      start(item.title, item.materialId, item.material);
+      void start(item.title, item.materialId, item.material, undefined, item.id);
     },
     [start]
   );
@@ -372,61 +406,61 @@ export default function HomeScreen() {
     if (!name) return;
     const task = sel ? data?.todayTasks.find((t) => t.title === sel) : null;
     // Phase 33: 科目チップはフリー開始のときだけ付ける（タスク開始は教材から継承）
-    start(name, task?.materialId, task?.material, task ? undefined : freeSubject || undefined);
+    void start(
+      name,
+      task?.materialId,
+      task?.material,
+      task ? undefined : freeSubject || undefined,
+      task?.id
+    );
   }, [data, freeName, freeSubject, sel, start]);
 
-  /** タイマー終了（描画優先）: 即座に記録一覧へ閉じた記録として反映する */
-  const stop = useCallback(async () => {
-    // 開始リクエストが飛んでいる間は、その完了を待ってから止める
-    if (startPromiseRef.current) {
-      try {
-        await startPromiseRef.current;
-      } catch {
-        /* start 側で処理済み */
-      }
+  const pause = useCallback(async () => {
+    const r = await pauseTimer();
+    if (r.status === 'blocked' || r.status === 'failed') {
+      flash(r.message || '一時停止に失敗しました');
+      return;
     }
-    const rec = getOpenRecord();
-    if (!rec) return;
-    const closed: DashRecord = { ...rec, end: nowIsoJst() };
-    setOpenRecordLocal(null);
-    // Phase 10: 停止の触覚（Phase 18 で終了サウンドは廃止）
     hapticLight();
-    setData((d) =>
-      d
-        ? {
-            ...d,
-            todayRecords: [
-              closed,
-              ...d.todayRecords.filter((r) => r.id !== rec.id),
-            ],
-          }
-        : d
-    );
-    try {
-      const r = await runMutation(
-        'recordStop',
-        { id: rec.id, stoppedAt: closed.end as string },
-        'タイマー終了'
-      );
-      if (r.status === 'queued') {
-        flash('オフラインのため、接続が戻ったら送信します');
-        return;
-      }
-      flash('記録を保存しました');
-      load();
-    } catch {
-      setOpenRecordLocal(rec);
-      setData((d) =>
-        d
-          ? {
-              ...d,
-              todayRecords: d.todayRecords.filter((r) => r.id !== closed.id),
-            }
-          : d
-      );
-      flash('終了に失敗しました');
+    if (r.closed) insertClosed(r.closed);
+    if (r.status === 'queued') {
+      flash('オフラインのため、接続が戻ったら送信します');
+      return;
     }
+    flash('一時停止しました');
+    load();
+  }, [flash, insertClosed, load]);
+
+  const resume = useCallback(async () => {
+    hapticSelection();
+    const r = await resumeTimer();
+    if (r.status === 'blocked' || r.status === 'failed') {
+      flash(r.message || '再開に失敗しました');
+      return;
+    }
+    if (r.status === 'queued') {
+      flash('オフラインのため、接続が戻ったら送信します');
+      return;
+    }
+    flash('タイマーを再開しました');
+    load();
   }, [flash, load]);
+
+  const stop = useCallback(async () => {
+    const r = await stopTimer();
+    if (r.status === 'blocked' || r.status === 'failed') {
+      flash(r.message || '終了に失敗しました');
+      return;
+    }
+    hapticLight();
+    if (r.closed) insertClosed(r.closed);
+    if (r.status === 'queued') {
+      flash('オフラインのため、接続が戻ったら送信します');
+      return;
+    }
+    flash(r.closed ? '記録を保存しました' : 'タイマーを終了しました');
+    load();
+  }, [flash, insertClosed, load]);
 
   // 記録の削除（Web 版 requestDelete と同じ: 楽観削除→即確定→トーストで復元）
   const deleteRecord = useCallback(
@@ -737,25 +771,49 @@ export default function HomeScreen() {
               <FocusIcon />
             </Pressable>
           </View>
-          {open ? (
+          {session ? (
             <View>
               <View style={styles.tnameRow}>
-                <LiveDot size={8} />
+                {session.state === 'running' ? (
+                  <LiveDot size={8} />
+                ) : (
+                  <Text style={styles.pausedMark}>一時停止中</Text>
+                )}
                 <Text style={styles.tname} numberOfLines={1}>
-                  {(() => {
-                    const p = recordLabelParts(open);
-                    return p.pre ? `${p.pre} | ${p.title}` : p.title;
-                  })()}
+                  {session.material && !session.name.startsWith(session.material)
+                    ? `${session.material} | ${session.name}`
+                    : session.name}
                 </Text>
-                <Text style={styles.tstart}>{fmtTime(open.start)} 開始</Text>
+                <Text style={styles.tstart}>
+                  {session.state === 'running'
+                    ? `${fmtTime(open?.start)} 開始`
+                    : '再開できます'}
+                </Text>
               </View>
-              {open.start ? <Elapsed startIso={open.start} /> : null}
-              <Btn
-                label="終了する"
-                variant="ghost"
-                onPress={stop}
-                style={{ marginTop: 14 }}
-              />
+              <SessionElapsed session={session} />
+              <View style={styles.timerBtnRow}>
+                {session.state === 'running' ? (
+                  <Btn
+                    label="一時停止"
+                    variant="ghost"
+                    onPress={() => void pause()}
+                    style={{ flex: 1 }}
+                  />
+                ) : (
+                  <Btn
+                    label="再開する"
+                    variant="blue"
+                    onPress={() => void resume()}
+                    style={{ flex: 1 }}
+                  />
+                )}
+                <Btn
+                  label="終了する"
+                  variant="ghost"
+                  onPress={() => void stop()}
+                  style={{ flex: 1 }}
+                />
+              </View>
             </View>
           ) : (
             <View>
@@ -891,11 +949,14 @@ export default function HomeScreen() {
       <FocusScreen
         visible={focusOpen}
         data={{ ...data, openRecord: open }}
+        session={session}
         onExit={() => setFocusOpen(false)}
         onToggle={toggle}
         onStart={start}
         onStartTask={startTask}
-        onStop={stop}
+        onPause={() => void pause()}
+        onResume={() => void resume()}
+        onStop={() => void stop()}
         onEditTask={setEditTask}
       />
 
@@ -1022,6 +1083,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginTop: 4,
+  },
+  pausedMark: {
+    fontFamily: FONT,
+    fontSize: 12,
+    fontWeight: '700',
+    color: C.blue,
+  },
+  timerBtnRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
   },
   tname: {
     fontFamily: FONT,

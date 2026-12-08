@@ -1,4 +1,4 @@
-import { NativeModule, requireNativeModule } from 'expo';
+import { NativeModule, requireOptionalNativeModule } from 'expo';
 
 declare class DashLiveActivityModule extends NativeModule {
   /** 署名後の実際の App Group ID（プロファイルから解決、失敗時はコード上の ID） */
@@ -31,6 +31,18 @@ declare class DashLiveActivityModule extends NativeModule {
     taskId: string
   ): Promise<boolean>;
   endTimerActivity(): Promise<void>;
+  /** Phase 46: タイマー開始バナー（アプリが前面の間は出さない） */
+  postTimerStartNotification(name: string, enabled: boolean): Promise<boolean>;
+  removeTimerStartNotification(): void;
+  /** Phase 46: BG 定期チェック（プッシュ代替） */
+  setBackgroundCheckSettings(enabled: boolean, intervalMinutes: number): void;
+  getBackgroundCheckLastCheckedAt(): number;
+  getBackgroundNotifyHistory(): string;
+  getBackgroundRefreshStatus(): string;
+  runBackgroundCheckNow(): Promise<string>;
 }
 
-export default requireNativeModule<DashLiveActivityModule>('DashLiveActivity');
+// Expo Go やモジュール未搭載の旧ビルドでも起動を壊さないため、
+// 必須取得（requireNativeModule）ではなく任意取得にする。
+// 未搭載時は null を返し、呼び出し側は全て無効化する。
+export default requireOptionalNativeModule<DashLiveActivityModule>('DashLiveActivity');

@@ -13,6 +13,7 @@ import {
 } from './api';
 import { resyncCalendar } from './calStore';
 import { addDays, mondayOf, todayJst } from './date';
+import { refreshDeadlineNotifications } from './deadlineNotify';
 import { refreshMorningNotification } from './morningNotify';
 import { FlushResult, flushQueue } from './offlineQueue';
 import { syncOpenRecord } from './timerStore';
@@ -136,6 +137,11 @@ async function resyncEverything(): Promise<void> {
   );
   // Phase 44: 最新のタスク件数で朝の通知を張り直す
   void refreshMorningNotification();
+  // Phase 46: 締切リマインダーを最新データで張り直す（完了済みは消える）
+  void refreshDeadlineNotifications({
+    data: payload.data,
+    force: true,
+  });
   const errors = [...centralErrors, ...handlerErrors];
   if (errors.length) {
     throw errors[0] instanceof Error
@@ -161,6 +167,7 @@ export function requestResync(scope: ResyncScope | 'all'): Promise<void> {
           .then(() => notify([scope], {}))
           .then((errors) => {
             void refreshMorningNotification();
+            void refreshDeadlineNotifications({ force: true });
             if (errors.length) {
               throw errors[0] instanceof Error
                 ? errors[0]
@@ -185,6 +192,7 @@ export async function flushOfflineQueue(): Promise<FlushResult> {
     await requestResync('all').catch(() => {});
   } else {
     void refreshMorningNotification();
+    void refreshDeadlineNotifications();
   }
   return r;
 }

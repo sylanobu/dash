@@ -29,6 +29,23 @@ class DashLiveActivityModule extends NativeModule {
     return false;
   }
   async endTimerActivity(): Promise<void> {}
+  async postTimerStartNotification(): Promise<boolean> {
+    return false;
+  }
+  removeTimerStartNotification(): void {}
+  setBackgroundCheckSettings(): void {}
+  getBackgroundCheckLastCheckedAt(): number {
+    return 0;
+  }
+  getBackgroundNotifyHistory(): string {
+    return '[]';
+  }
+  getBackgroundRefreshStatus(): string {
+    return 'unavailable';
+  }
+  async runBackgroundCheckNow(): Promise<string> {
+    return '{"ok":false,"notified":0}';
+  }
 }
 
 export default registerWebModule(DashLiveActivityModule, 'DashLiveActivityModule');

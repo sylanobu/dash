@@ -59,6 +59,11 @@ export function useCalStore(): CalState {
   return useSyncExternalStore(subscribe, () => state);
 }
 
+/** Phase 46: ウィジェット同期がカレンダー変化を購読するための窓口 */
+export function subscribeCalData(cb: () => void): () => void {
+  return subscribe(cb);
+}
+
 export function getCalData(): CalResponse | null {
   return state.data;
 }

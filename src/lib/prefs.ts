@@ -9,7 +9,14 @@ import { useSyncExternalStore } from 'react';
 // Phase 18: 終了サウンド廃止に伴い 'sound' キーを削除。端末に残る
 // pref_sound の保存値は未使用のまま無害に放置される。
 
-export type PrefKey = 'haptics' | 'eventKit' | 'morningNotify' | 'badge';
+export type PrefKey =
+  | 'haptics'
+  | 'eventKit'
+  | 'morningNotify'
+  | 'badge'
+  | 'deadlineNotify'
+  | 'timerStartNotify'
+  | 'bgCheck';
 
 const STORE_KEYS: Record<PrefKey, string> = {
   haptics: 'pref_haptics',
@@ -19,6 +26,12 @@ const STORE_KEYS: Record<PrefKey, string> = {
   morningNotify: 'pref_morning_notify',
   // Phase 45: アイコンバッジ（今日の残りタスク数）。既定 ON
   badge: 'pref_badge',
+  // Phase 46: 締切リマインダー（提出前日 7:00 のローカル通知）。既定 ON
+  deadlineNotify: 'pref_deadline_notify',
+  // Phase 46: タイマー開始の通知バナー（新規開始時のみ）。既定 ON
+  timerStartNotify: 'pref_timer_start_notify',
+  // Phase 46: BG 定期チェック（プッシュ代替）。既定 ON
+  bgCheck: 'pref_bg_check',
 };
 
 let cache: Record<PrefKey, boolean> = {
@@ -26,7 +39,90 @@ let cache: Record<PrefKey, boolean> = {
   eventKit: false,
   morningNotify: true,
   badge: true,
+  deadlineNotify: true,
+  timerStartNotify: true,
+  bgCheck: true,
 };
+
+// Phase 46: BG 定期チェックの最短間隔（分）。iOS が実際の実行時刻を決める
+// ため、あくまで earliestBeginDate のヒント。既定 30 分。
+const BG_INTERVAL_KEY = 'pref_bg_interval_minutes';
+export const BG_INTERVAL_CHOICES = [15, 30, 60, 180] as const;
+let bgInterval = 30;
+
+export function bgIntervalMinutes(): number {
+  return bgInterval;
+}
+
+export function setBgIntervalMinutes(minutes: number): void {
+  if (!(BG_INTERVAL_CHOICES as readonly number[]).includes(minutes)) return;
+  bgInterval = minutes;
+  notify();
+  const raw = String(minutes);
+  if (Platform.OS === 'web') {
+    try {
+      window.localStorage.setItem(BG_INTERVAL_KEY, raw);
+    } catch {
+      /* noop */
+    }
+    return;
+  }
+  SecureStore.setItemAsync(BG_INTERVAL_KEY, raw).catch(() => {});
+}
+
+export function useBgIntervalMinutes(): number {
+  return useSyncExternalStore(subscribe, () => bgInterval);
+}
+
+// Phase 46: 試験カウントダウン（ウィジェット用）。既定は共テ体験受験
+// 2027-01-17。スナップショット経由で App Group へ渡る。
+const EXAM_NAME_KEY = 'pref_exam_name';
+const EXAM_DATE_KEY = 'pref_exam_date';
+export const DEFAULT_EXAM_NAME = '共テ体験受験';
+export const DEFAULT_EXAM_DATE = '2027-01-17';
+export interface ExamCountdown {
+  name: string;
+  date: string;
+}
+let examCountdownState: ExamCountdown = {
+  name: DEFAULT_EXAM_NAME,
+  date: DEFAULT_EXAM_DATE,
+};
+
+function validExamDate(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const ms = Date.parse(`${date}T00:00:00+09:00`);
+  return !Number.isNaN(ms);
+}
+
+export function examCountdown(): ExamCountdown {
+  return examCountdownState;
+}
+
+export function setExamCountdown(name: string, date: string): void {
+  examCountdownState = {
+    name: name.trim() || DEFAULT_EXAM_NAME,
+    date: validExamDate(date) ? date : DEFAULT_EXAM_DATE,
+  };
+  notify();
+  const write = (key: string, raw: string) => {
+    if (Platform.OS === 'web') {
+      try {
+        window.localStorage.setItem(key, raw);
+      } catch {
+        /* noop */
+      }
+      return;
+    }
+    SecureStore.setItemAsync(key, raw).catch(() => {});
+  };
+  write(EXAM_NAME_KEY, examCountdownState.name);
+  write(EXAM_DATE_KEY, examCountdownState.date);
+}
+
+export function useExamCountdown(): ExamCountdown {
+  return useSyncExternalStore(subscribe, () => examCountdownState);
+}
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -48,6 +144,32 @@ export async function loadPrefs(): Promise<void> {
     }
   }
   cache = next;
+  try {
+    const rawInterval =
+      Platform.OS === 'web'
+        ? window.localStorage.getItem(BG_INTERVAL_KEY)
+        : await SecureStore.getItemAsync(BG_INTERVAL_KEY);
+    const n = Number(rawInterval);
+    if ((BG_INTERVAL_CHOICES as readonly number[]).includes(n)) bgInterval = n;
+  } catch {
+    /* 読めなければ既定値のまま */
+  }
+  try {
+    const rawName =
+      Platform.OS === 'web'
+        ? window.localStorage.getItem(EXAM_NAME_KEY)
+        : await SecureStore.getItemAsync(EXAM_NAME_KEY);
+    const rawDate =
+      Platform.OS === 'web'
+        ? window.localStorage.getItem(EXAM_DATE_KEY)
+        : await SecureStore.getItemAsync(EXAM_DATE_KEY);
+    examCountdownState = {
+      name: rawName?.trim() ? rawName.trim() : DEFAULT_EXAM_NAME,
+      date: rawDate && validExamDate(rawDate) ? rawDate : DEFAULT_EXAM_DATE,
+    };
+  } catch {
+    /* 読めなければ既定値のまま */
+  }
   notify();
 }
 

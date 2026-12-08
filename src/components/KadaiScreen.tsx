@@ -8,12 +8,11 @@ import {
   Text,
   View,
 } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ApiError,
   DashData,
-  DashRecord,
   DashTask,
   MonthResponse,
   fetchData,
@@ -26,16 +25,12 @@ import {
   daysBetween,
   fmtDateMd,
   fmtDurMin,
-  nowIsoJst,
   pad,
   parseYmd,
   todayJst,
 } from '../lib/date';
-import {
-  getOpenRecord,
-  setOpenRecordLocal,
-  syncOpenRecord,
-} from '../lib/timerStore';
+import { syncOpenRecord } from '../lib/timerStore';
+import { startTimer } from '../lib/timerOps';
 import { hapticSelection } from '../lib/haptics';
 import { requestResync, useResyncHandler } from '../lib/resync';
 import { noteDashData } from '../lib/widgetSync';
@@ -96,6 +91,17 @@ export default function KadaiScreen() {
   const [toast, flash] = useFlash();
   const [addOpen, setAddOpen] = useState(false);
   const [editTask, setEditTask] = useState<DashTask | null>(null);
+  // Phase 46: コントロールセンターの「課題追加」から musedash://kadai?add=1 で開く
+  const params = useLocalSearchParams<{ add?: string }>();
+  useFocusEffect(
+    useCallback(() => {
+      if (params.add === '1') {
+        setMode('kadai');
+        setAddOpen(true);
+        router.setParams({ add: undefined });
+      }
+    }, [params.add])
+  );
 
   // Phase 45: ウィジェット／バッジ／Live Activity へ最新データを渡す
   useEffect(() => {
@@ -304,60 +310,33 @@ export default function KadaiScreen() {
   );
 
   /**
-   * タイマー開始（描画優先＋単一ストア判定）。
-   * バグ修正: 以前はこの画面が保持する data.openRecord（マウント時に取得した
-   * 複製）で判定していたため、ホームで終了しても古いセッションが残り、
-   * 2回目以降の開始が「計測中です」でブロックされた。判定・保持は全画面
-   * 共通の timerStore に統一し、取得のたびに syncOpenRecord で最新化する。
+   * タイマー開始（Phase 46: timerOps 経由）。
+   * 一時停止中の同じタスクなら再開として扱い、別タスクなら
+   * 「一時停止中です」で止める。開始できたらホームへ移動して
+   * 実行中タイマーを見せる。
    */
   const start = useCallback(
-    (item: DashTask) => {
-      if (getOpenRecord()) {
-        flash('計測中です。止めてから開始してください');
-        return;
-      }
-      const temp: DashRecord = {
-        id: `temp-${Date.now()}`,
+    async (item: DashTask) => {
+      hapticSelection(); // Phase 10: 開始の触覚
+      const r = await startTimer({
         name: item.title,
-        start: nowIsoJst(),
-        end: null,
-        memo: '',
         materialId: item.materialId ?? null,
         material: item.material || '',
         subject: '',
-      };
-      setOpenRecordLocal(temp);
-      hapticSelection(); // Phase 10: 開始の触覚
+        taskId: item.id,
+      });
+      if (r.status === 'blocked' || r.status === 'failed') {
+        flash(r.message || '開始に失敗しました');
+        return;
+      }
       // Phase 9: 別タブから開始したらホームへ移動して実行中タイマーを見せる
       router.navigate('/');
-      (async () => {
-        try {
-          const r = await runMutation<{ id: string }>(
-            'recordStart',
-            {
-              name: item.title,
-              materialId: item.materialId ?? null,
-              subject: '',
-              tempId: temp.id,
-              startedAt: temp.start as string,
-              material: item.material || '',
-            },
-            'タイマー開始'
-          );
-          if (r.status === 'queued') {
-            flash('オフラインのため、接続が戻ったら送信します');
-            return;
-          }
-          if (r.value?.id && getOpenRecord()?.id === temp.id) {
-            setOpenRecordLocal({ ...temp, id: r.value.id });
-          }
-          flash('タイマーを開始しました');
-          loadData();
-        } catch {
-          if (getOpenRecord()?.id === temp.id) setOpenRecordLocal(null);
-          flash('開始に失敗しました');
-        }
-      })();
+      if (r.status === 'queued') {
+        flash('オフラインのため、接続が戻ったら送信します');
+        return;
+      }
+      flash('タイマーを開始しました');
+      loadData();
     },
     [flash, loadData]
   );

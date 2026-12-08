@@ -47,14 +47,17 @@ struct DashTasksWidget: Widget {
     .supportedFamilies([
       .systemSmall,
       .systemMedium,
+      .systemLarge,
       .accessoryRectangular,
       .accessoryCircular,
       .accessoryInline,
     ])
+    // Phase 46: 中ウィジェットを密に使うため余白を自前で持つ
+    .contentMarginsDisabled()
   }
 }
 
-private struct DashWidgetView: View {
+struct DashWidgetView: View {
   @Environment(\.widgetFamily) private var family
   var entry: DashEntry
 
@@ -79,6 +82,8 @@ private struct DashWidgetView: View {
       switch family {
       case .systemMedium:
         MediumView(snap: snap)
+      case .systemLarge:
+        LargeView(snap: snap)
       case .accessoryRectangular:
         AccessoryRectangularView(snap: snap)
       case .accessoryCircular:
@@ -96,13 +101,14 @@ private struct DashWidgetView: View {
   private func inlineText(_ snap: DashSnapshot) -> String {
     if snap.tasks.isEmpty { return "今日のタスクなし" }
     if snap.remainingCount == 0 { return "今日のタスク完了" }
-    return "残り \(snap.remainingCount)件・目安 \(formatMinutesJa(snap.remainingMinutes))"
+    let base = "残り \(snap.remainingCount)件・目安 \(formatMinutesJa(snap.remainingMinutes))"
+    return snap.timer.isPaused ? "一時停止中・\(base)" : base
   }
 }
 
 // MARK: - ホーム画面（小）
 
-private struct SmallView: View {
+struct SmallView: View {
   var snap: DashSnapshot
 
   var body: some View {
@@ -141,18 +147,19 @@ private struct SmallView: View {
         }
       }
       Spacer(minLength: 0)
-      if snap.timer.state == "running" {
+      if snap.timer.isActive {
         TimerLine(timer: snap.timer)
       }
       ProgressBar(progress: snap.progress)
     }
+    .padding(12)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .widgetURL(URL(string: "musedash://"))
   }
 }
 
 /// 小ウィジェットの次タスク行（チェックで完了・再生/停止でタイマー操作）
-private struct NextTaskRow: View {
+struct NextTaskRow: View {
   var snap: DashSnapshot
   var task: DashSnapshot.Task
 
@@ -160,6 +167,8 @@ private struct NextTaskRow: View {
     HStack(spacing: 6) {
       Button(intent: ToggleTaskIntent(taskID: task.id ?? "", done: true)) {
         SquareCheck()
+          .frame(width: 22, height: 22)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .disabled(task.id == nil)
@@ -176,73 +185,148 @@ private struct NextTaskRow: View {
 
 // MARK: - ホーム画面（中）
 
-private struct MediumView: View {
+struct MediumView: View {
   var snap: DashSnapshot
 
   var body: some View {
-    HStack(alignment: .top, spacing: 14) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text("今日のタスク")
-          .font(.caption.bold())
-          .foregroundStyle(.white.opacity(0.75))
-        if snap.tasks.isEmpty {
-          Text("タスクは\nありません")
-            .font(.headline)
-            .foregroundStyle(.white)
-        } else if snap.remainingCount == 0 {
-          Label("完了", systemImage: "checkmark.circle.fill")
-            .font(.title3.bold())
-            .foregroundStyle(.white)
-        } else {
-          HStack(alignment: .firstTextBaseline, spacing: 2) {
-            Text("残り")
-              .font(.subheadline)
-              .foregroundStyle(.white.opacity(0.85))
-            Text("\(snap.remainingCount)")
-              .font(.system(size: 30, weight: .bold, design: .rounded))
-              .foregroundStyle(.white)
-            Text("件")
-              .font(.subheadline)
-              .foregroundStyle(.white.opacity(0.85))
-          }
-          Text("目安 \(formatMinutesJa(snap.remainingMinutes))")
-            .font(.caption)
-            .foregroundStyle(.white.opacity(0.85))
-        }
+    VStack(alignment: .leading, spacing: 3) {
+      TasksHeader(snap: snap, rowLimit: 4)
+      ProgressBar(progress: snap.progress, height: 3)
+      if snap.tasks.isEmpty {
         Spacer(minLength: 0)
-        if snap.timer.state == "running" {
-          TimerLine(timer: snap.timer)
-        }
-        ProgressBar(progress: snap.progress)
-      }
-      .frame(width: 118)
-
-      VStack(alignment: .leading, spacing: 6) {
-        if snap.remainingTasks.isEmpty {
-          Text(snap.tasks.isEmpty ? "今日のタスクはありません" : "すべて終わりました")
-            .font(.caption)
-            .foregroundStyle(.white.opacity(0.8))
-        } else {
+        Text("今日のタスクはありません")
+          .font(.caption)
+          .foregroundStyle(.white.opacity(0.85))
+        Spacer(minLength: 0)
+      } else if snap.remainingTasks.isEmpty {
+        Spacer(minLength: 0)
+        Label("すべて終わりました", systemImage: "checkmark.circle.fill")
+          .font(.subheadline.bold())
+          .foregroundStyle(.white)
+        Spacer(minLength: 0)
+      } else {
+        VStack(alignment: .leading, spacing: 2) {
           ForEach(Array(snap.remainingTasks.prefix(4).enumerated()), id: \.offset) { _, task in
             TaskRow(snap: snap, task: task)
           }
-          if snap.remainingCount > 4 {
-            Text("ほか \(snap.remainingCount - 4)件")
-              .font(.caption2)
-              .foregroundStyle(.white.opacity(0.6))
-          }
         }
         Spacer(minLength: 0)
       }
-      .frame(maxWidth: .infinity, alignment: .topLeading)
     }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .widgetURL(URL(string: "musedash://"))
   }
 }
 
+// MARK: - ホーム画面（大）
+
+struct LargeView: View {
+  var snap: DashSnapshot
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      TasksHeader(snap: snap, rowLimit: 10)
+      ProgressBar(progress: snap.progress, height: 3)
+      if snap.tasks.isEmpty {
+        Spacer(minLength: 0)
+        Text("今日のタスクはありません")
+          .font(.caption)
+          .foregroundStyle(.white.opacity(0.85))
+        Spacer(minLength: 0)
+      } else if snap.remainingTasks.isEmpty {
+        Spacer(minLength: 0)
+        Label("すべて終わりました", systemImage: "checkmark.circle.fill")
+          .font(.subheadline.bold())
+          .foregroundStyle(.white)
+        Spacer(minLength: 0)
+      } else {
+        VStack(alignment: .leading, spacing: 2) {
+          ForEach(Array(snap.remainingTasks.prefix(10).enumerated()), id: \.offset) { _, task in
+            TaskRow(snap: snap, task: task)
+          }
+        }
+        if snap.remainingCount > 10 {
+          Text("ほか \(snap.remainingCount - 10)件")
+            .font(.caption2)
+            .foregroundStyle(.white.opacity(0.6))
+        }
+        Spacer(minLength: 0)
+      }
+      if snap.timer.isActive {
+        TimerLine(timer: snap.timer)
+      }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .widgetURL(URL(string: "musedash://"))
+  }
+}
+
+/// 中・大共通の1行ヘッダー（計測中は右側に計測中＋経過を出す）
+struct TasksHeader: View {
+  var snap: DashSnapshot
+  var rowLimit: Int
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Text("今日のタスク")
+        .font(.caption.bold())
+        .foregroundStyle(.white.opacity(0.8))
+      Spacer(minLength: 4)
+      if snap.timer.isActive {
+        HStack(spacing: 4) {
+          Image(systemName: snap.timer.isPaused ? "pause.circle.fill" : "timer")
+            .font(.caption2)
+          Text(snap.timer.displayName)
+            .font(.caption2)
+            .lineLimit(1)
+          if snap.timer.isPaused {
+            Text(formatElapsed(snap.timer.accumulatedMsValue / 1000))
+              .font(.caption2.monospacedDigit())
+            Text("一時停止中")
+              .font(.caption2)
+          } else {
+            Text(
+              timerInterval: snap.timer.effectiveStartDate...snap.timer.effectiveStartDate.addingTimeInterval(12 * 3600),
+              countsDown: false
+            )
+            .font(.caption2.monospacedDigit())
+          }
+          Button(intent: StopTimerIntent()) {
+            Image(systemName: "stop.fill")
+              .font(.caption2)
+              .frame(width: 15, height: 15)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("タイマーを終了する")
+        }
+        .foregroundStyle(.white.opacity(0.9))
+      } else {
+        Text(meta)
+          .font(.caption2)
+          .foregroundStyle(.white.opacity(0.85))
+          .lineLimit(1)
+      }
+    }
+    .frame(height: 15)
+  }
+
+  private var meta: String {
+    if snap.tasks.isEmpty { return "タスクなし" }
+    if snap.remainingCount == 0 { return "すべて完了" }
+    var text = "残り \(snap.remainingCount)件 · 目安 \(formatMinutesJa(snap.remainingMinutes)) · \(Int(snap.progress * 100))%"
+    if snap.remainingCount > rowLimit {
+      text += " · ほか\(snap.remainingCount - rowLimit)件"
+    }
+    return text
+  }
+}
+
 /// 中ウィジェットのタスク行（四角チェック＋タイトルリンク＋再生/停止）
-private struct TaskRow: View {
+struct TaskRow: View {
   var snap: DashSnapshot
   var task: DashSnapshot.Task
 
@@ -250,6 +334,8 @@ private struct TaskRow: View {
     HStack(spacing: 6) {
       Button(intent: ToggleTaskIntent(taskID: task.id ?? "", done: true)) {
         SquareCheck()
+          .frame(width: 22, height: 22)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .disabled(task.id == nil)
@@ -265,33 +351,53 @@ private struct TaskRow: View {
             .font(.caption2)
             .foregroundStyle(.white.opacity(0.7))
         }
+        .frame(height: 26)
+        .contentShape(Rectangle())
       }
       TimerButton(snap: snap, task: task)
     }
+    .frame(height: 26)
   }
 }
 
-/// タイマーの再生/停止ボタン（計測中はそのタスクの行に停止だけ出す）
-private struct TimerButton: View {
+/// タイマーの再生/一時停止/再開ボタン
+/// （計測中のタスクは一時停止、一時停止中のタスクは再開、他タスクは非表示）
+struct TimerButton: View {
   var snap: DashSnapshot
   var task: DashSnapshot.Task
 
   var body: some View {
     if snap.timer.state == "running" {
       if let taskId = snap.timer.taskId, taskId == task.id {
-        Button(intent: StopTimerIntent()) {
-          Image(systemName: "stop.circle.fill")
+        Button(intent: PauseTimerIntent()) {
+          Image(systemName: "pause.circle.fill")
             .font(.body)
-            .foregroundStyle(Color(red: 1.0, green: 0.45, blue: 0.45))
+            .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.4))
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("タイマーを終了する")
+        .accessibilityLabel("タイマーを一時停止する")
+      }
+    } else if snap.timer.isPaused {
+      if let taskId = snap.timer.taskId, taskId == task.id {
+        Button(intent: ResumeTimerIntent()) {
+          Image(systemName: "play.circle.fill")
+            .font(.body)
+            .foregroundStyle(Color(red: 0.45, green: 0.65, blue: 1.0))
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("タイマーを再開する")
       }
     } else {
       Button(intent: StartTimerIntent(taskID: task.id)) {
         Image(systemName: "play.circle.fill")
           .font(.body)
           .foregroundStyle(Color(red: 0.45, green: 0.65, blue: 1.0))
+          .frame(width: 22, height: 22)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .disabled(task.id == nil)
@@ -301,7 +407,7 @@ private struct TimerButton: View {
 }
 
 /// アプリ側と揃えた四角チェックボックス
-private struct SquareCheck: View {
+struct SquareCheck: View {
   var body: some View {
     RoundedRectangle(cornerRadius: 3)
       .strokeBorder(.white.opacity(0.75), lineWidth: 1.5)
@@ -311,7 +417,7 @@ private struct SquareCheck: View {
 
 // MARK: - ロック画面（表示専用）
 
-private struct AccessoryRectangularView: View {
+struct AccessoryRectangularView: View {
   var snap: DashSnapshot
 
   var body: some View {
@@ -332,12 +438,13 @@ private struct AccessoryRectangularView: View {
       ProgressView(value: snap.progress)
         .progressViewStyle(.linear)
     }
+    .padding(6)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     .widgetURL(URL(string: "musedash://"))
   }
 }
 
-private struct AccessoryCircularView: View {
+struct AccessoryCircularView: View {
   var snap: DashSnapshot
 
   var body: some View {
@@ -353,7 +460,7 @@ private struct AccessoryCircularView: View {
 
 // MARK: - 共通部品
 
-private struct StaleView: View {
+struct StaleView: View {
   @Environment(\.widgetFamily) private var family
 
   var body: some View {
@@ -373,6 +480,7 @@ private struct StaleView: View {
             .font(.caption2)
             .opacity(0.75)
         }
+        .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       }
     }
@@ -381,8 +489,9 @@ private struct StaleView: View {
   }
 }
 
-private struct ProgressBar: View {
+struct ProgressBar: View {
   var progress: Double
+  var height: CGFloat = 6
 
   var body: some View {
     GeometryReader { geo in
@@ -394,30 +503,60 @@ private struct ProgressBar: View {
           .frame(width: max(0, geo.size.width * min(1, max(0, progress))))
       }
     }
-    .frame(height: 6)
+    .frame(height: height)
   }
 }
 
-private struct TimerLine: View {
+struct TimerLine: View {
   var timer: DashSnapshot.Timer
 
   var body: some View {
     HStack(spacing: 4) {
-      Image(systemName: "timer")
+      Image(systemName: timer.isPaused ? "pause.circle.fill" : "timer")
         .font(.caption2)
-      Text(timer.materialName ?? "計測中")
+      Text(timer.displayName)
         .font(.caption2)
         .lineLimit(1)
-      if let startMs = timer.startEpochMs {
-        let start = Date(timeIntervalSince1970: (startMs - (timer.accumulatedSeconds ?? 0) * 1000) / 1000)
-        Text(timerInterval: start...start.addingTimeInterval(12 * 3600), countsDown: false)
+      if timer.isPaused {
+        Text(formatElapsed(timer.accumulatedMsValue / 1000))
           .font(.caption2.monospacedDigit())
+        Text("一時停止中")
+          .font(.caption2)
+      } else {
+        Text(
+          timerInterval: timer.effectiveStartDate...timer.effectiveStartDate.addingTimeInterval(12 * 3600),
+          countsDown: false
+        )
+        .font(.caption2.monospacedDigit())
       }
       Spacer(minLength: 2)
+      if timer.isPaused {
+        Button(intent: ResumeTimerIntent()) {
+          Image(systemName: "play.circle.fill")
+            .font(.caption)
+            .foregroundStyle(Color(red: 0.45, green: 0.65, blue: 1.0))
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("タイマーを再開する")
+      } else {
+        Button(intent: PauseTimerIntent()) {
+          Image(systemName: "pause.circle.fill")
+            .font(.caption)
+            .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.4))
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("タイマーを一時停止する")
+      }
       Button(intent: StopTimerIntent()) {
         Image(systemName: "stop.circle.fill")
           .font(.caption)
           .foregroundStyle(Color(red: 1.0, green: 0.45, blue: 0.45))
+          .frame(width: 22, height: 22)
+          .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .accessibilityLabel("タイマーを終了する")

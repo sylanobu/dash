@@ -1,1 +1,1 @@
-{"apple":{"modules":["DashLiveActivityModule"]},"platforms":["apple","web"]}
+{"apple": {"modules": ["DashLiveActivityModule"], "appDelegateSubscribers": ["DashBackgroundAppDelegateSubscriber"]}, "platforms": ["apple", "web"]}

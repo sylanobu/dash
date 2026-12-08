@@ -1,5 +1,14 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
 import { DashRecord } from './api';
+import {
+  TimerSession,
+  recordFromSession,
+  sessionFromOpenRecord,
+  sessionMatchesRecord,
+} from './timerSessionPlan';
+
+export type { TimerSession } from './timerSessionPlan';
 
 /**
  * 計測中セッション（openRecord）の単一の情報源（Phase 7 バグ修正）。
@@ -9,10 +18,18 @@ import { DashRecord } from './api';
  * 止めてから開始してください」と誤判定して再開始がブロックされた。
  * 以後は全画面がこのストアを見て、開始/終了はここを即時に更新する。
  * /api/data の再取得が成功したら syncOpenRecord でサーバー真値に合わせる。
+ *
+ * Phase 46: 一時停止セッション（TimerSession）を併せて保持し、
+ * AsyncStorage へ永続化する。一時停止中は openRecord が null でも
+ * セッションが残り、サーバーに計測中記録が無いことをもって
+ * 勝手に復活・消滅させない（再開区間の採用は sessionFromOpenRecord）。
  */
 let openRecord: DashRecord | null = null;
+let session: TimerSession | null = null;
 let synced = false;
 const listeners = new Set<() => void>();
+
+const SESSION_KEY = 'dash_timer_session_v1';
 
 function emit() {
   for (const l of listeners) l();
@@ -25,25 +42,138 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
+function persistSession(): void {
+  if (session) {
+    void AsyncStorage.setItem(SESSION_KEY, JSON.stringify(session)).catch(
+      () => {}
+    );
+  } else {
+    void AsyncStorage.removeItem(SESSION_KEY).catch(() => {});
+  }
+}
+
 export function getOpenRecord(): DashRecord | null {
   return openRecord;
+}
+
+export function getTimerSession(): TimerSession | null {
+  return session;
+}
+
+/** セッションを設定する（null で消去）。計測中表示も連動させる */
+export function setTimerSession(next: TimerSession | null): void {
+  session = next;
+  if (next?.state === 'running') {
+    openRecord = recordFromSession(next);
+  } else if (next?.state === 'paused') {
+    openRecord = null;
+  } else {
+    openRecord = null;
+  }
+  persistSession();
+  emit();
+}
+
+/** セッションだけを更新し、openRecord は現在区間の記録に寄せる */
+export function updateTimerSession(next: TimerSession): void {
+  setTimerSession(next);
+}
+
+export function clearTimerSession(): void {
+  if (!session && !openRecord) return;
+  session = null;
+  openRecord = null;
+  persistSession();
+  emit();
+}
+
+/**
+ * 起動時に永続化されたセッションを復元する。
+ * pending（未送信のタイマー開始）があれば、それを現在区間として取り込む。
+ */
+export async function loadTimerSession(
+  pending: DashRecord | null
+): Promise<void> {
+  let restored: TimerSession | null = null;
+  try {
+    const raw = await AsyncStorage.getItem(SESSION_KEY);
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        typeof (parsed as TimerSession).recordId === 'string' &&
+        typeof (parsed as TimerSession).name === 'string'
+      ) {
+        restored = parsed as TimerSession;
+      }
+    }
+  } catch {
+    /* 読めなければ復元しない */
+  }
+  if (pending) {
+    session = sessionFromOpenRecord(restored, pending, Date.now());
+    openRecord = pending;
+  } else if (restored) {
+    session = restored;
+    openRecord = restored.state === 'running' ? recordFromSession(restored) : null;
+  }
+  if (session) persistSession();
+  emit();
 }
 
 /** /api/data の取得結果でストアをサーバー真値に同期する */
 export function syncOpenRecord(rec: DashRecord | null) {
   synced = true;
-  if (openRecord !== rec) {
+  if (rec) {
     openRecord = rec;
+    session = sessionFromOpenRecord(session, rec, Date.now());
+    persistSession();
     emit();
+    return;
   }
+  openRecord = null;
+  if (session?.state === 'running') {
+    // 未送信の一時区間は残す（送信後にサーバー記録として戻ってくる）。
+    // 実 ID の区間がサーバーに無い場合は外で止められたものとして消す。
+    // 一時停止は pause 側で session を paused にしてから来るため消えない。
+    if (!session.recordId.startsWith('temp-')) {
+      session = null;
+      persistSession();
+    }
+  }
+  emit();
 }
 
 /** 楽観表示用: 開始/終了のローカル変更を即時に反映する */
 export function setOpenRecordLocal(rec: DashRecord | null) {
-  if (openRecord !== rec) {
+  if (rec) {
     openRecord = rec;
-    emit();
+    if (session && session.recordId === rec.id) {
+      // 計測中記録の編集（名前・開始時刻の変更）をセッションへ反映する
+      const startMs = rec.start ? Date.parse(rec.start) : NaN;
+      session = {
+        ...session,
+        name: rec.name,
+        materialId: rec.materialId ?? null,
+        material: rec.material || '',
+        subject: rec.subject || '',
+        segmentStartedAtMs: Number.isNaN(startMs)
+          ? session.segmentStartedAtMs
+          : startMs,
+        updatedAtMs: Date.now(),
+      };
+    } else if (session && sessionMatchesRecord(session, rec)) {
+      session = sessionFromOpenRecord(session, rec, Date.now());
+    } else if (!session) {
+      session = sessionFromOpenRecord(null, rec, Date.now());
+    }
+    persistSession();
+  } else {
+    openRecord = null;
+    // セッションの生死は pause/stop 側が決める。ここでは触らない。
   }
+  emit();
 }
 
 export function useOpenRecord(): DashRecord | null {
@@ -51,6 +181,14 @@ export function useOpenRecord(): DashRecord | null {
     subscribe,
     () => openRecord,
     () => openRecord
+  );
+}
+
+export function useTimerSession(): TimerSession | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => session,
+    () => session
   );
 }
 

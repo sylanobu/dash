@@ -119,5 +119,44 @@ public class DashLiveActivityModule: Module {
         await activity.end(nil, dismissalPolicy: .immediate)
       }
     }
+
+    // Phase 46: タイマー開始バナー（アプリが前面の間は出さない）
+    AsyncFunction("postTimerStartNotification") { (
+      name: String,
+      enabled: Bool
+    ) -> Bool in
+      await TimerStartBanner.post(name: name, enabled: enabled)
+    }
+
+    Function("removeTimerStartNotification") { () in
+      TimerStartBanner.remove()
+    }
+
+    // Phase 46: BG 定期チェック（プッシュ代替）
+    Function("setBackgroundCheckSettings") { (
+      enabled: Bool,
+      intervalMinutes: Int
+    ) in
+      DashBackgroundCheck.setSettings(
+        enabled: enabled,
+        intervalMinutes: intervalMinutes
+      )
+    }
+
+    Function("getBackgroundCheckLastCheckedAt") { () -> Double in
+      DashBackgroundCheck.lastCheckedAtMs()
+    }
+
+    Function("getBackgroundNotifyHistory") { () -> String in
+      DashBackgroundCheck.historyJson()
+    }
+
+    Function("getBackgroundRefreshStatus") { () -> String in
+      DashBackgroundCheck.refreshStatus()
+    }
+
+    AsyncFunction("runBackgroundCheckNow") { () -> String in
+      await DashBackgroundCheck.runCheckNowJson()
+    }
   }
 }

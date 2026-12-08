@@ -17,14 +17,15 @@ import Animated, {
 } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { DashData, DashTask, recordLabelParts } from '../lib/api';
+import { DashData, DashTask } from '../lib/api';
 import { SHEET_SPRING } from '../lib/anim';
-import { fmtDateJa, fmtTime } from '../lib/date';
+import { fmtDateJa, fmtTime, isoJstFromEpochMs } from '../lib/date';
 import { C, FONT, common } from '../lib/theme';
 import { Input, PickerField } from './fields';
 import { SubjectChips } from './SubjectChips';
-import { Elapsed, LiveDot, overdueMetaParts, taskMetaParts } from './HomeScreen';
+import { LiveDot, SessionElapsed, overdueMetaParts, taskMetaParts } from './HomeScreen';
 import { ScaleBtn, TaskRow, XIcon } from './ui';
+import type { TimerSession } from '../lib/timerSessionPlan';
 
 /**
  * フォーカス画面（Web 版 FocusScreen の移植）:
@@ -35,19 +36,31 @@ import { ScaleBtn, TaskRow, XIcon } from './ui';
 export default function FocusScreen({
   visible,
   data,
+  session,
   onExit,
   onToggle,
   onStart,
   onStartTask,
+  onPause,
+  onResume,
   onStop,
   onEditTask,
 }: {
   visible: boolean;
   data: DashData;
+  session: TimerSession | null;
   onExit: () => void;
   onToggle: (t: DashTask) => void;
-  onStart: (name: string, materialId?: string | null, material?: string, subject?: string) => void;
+  onStart: (
+    name: string,
+    materialId?: string | null,
+    material?: string,
+    subject?: string,
+    taskId?: string
+  ) => void;
   onStartTask: (t: DashTask) => void;
+  onPause: () => void;
+  onResume: () => void;
   onStop: () => void;
   onEditTask: (t: DashTask) => void;
 }) {
@@ -104,7 +117,6 @@ export default function FocusScreen({
   const selLabel = taskOptions.find((o) => o.v === sel)?.label || '';
 
   if (!mounted) return null;
-  const open = data.openRecord;
   const elapsedSize = wide ? 108 : Math.min(winW * 0.26, 150);
 
   return (
@@ -130,30 +142,47 @@ export default function FocusScreen({
           ]}
         >
           <Text style={styles.focusDate}>{fmtDateJa(data.today)}</Text>
-          {open ? (
+          {session ? (
             <View style={styles.liveBox}>
               <View style={styles.labelRow}>
-                <LiveDot size={8} />
-                <Text style={styles.focusLabel}>いまやってること</Text>
+                {session.state === 'running' ? <LiveDot size={8} /> : null}
+                <Text style={styles.focusLabel}>
+                  {session.state === 'running'
+                    ? 'いまやってること'
+                    : '一時停止中'}
+                </Text>
               </View>
               <Text style={[styles.focusTask, wide && { fontSize: 26 }]}>
-                {(() => {
-                  const p = recordLabelParts(open);
-                  return p.pre ? `${p.pre} | ${p.title}` : p.title;
-                })()}
+                {session.material && !session.name.startsWith(session.material)
+                  ? `${session.material} | ${session.name}`
+                  : session.name}
               </Text>
-              {open.start ? (
-                <Elapsed startIso={open.start} fontSize={elapsedSize} />
-              ) : null}
-              <Text style={styles.startAt}>{fmtTime(open.start)} 開始</Text>
-              <ScaleBtn
-                onPress={onStop}
-                style={{ marginTop: 8 }}
-              >
-                <View style={styles.stopBtn}>
-                  <Text style={styles.stopBtnText}>終了する</Text>
-                </View>
-              </ScaleBtn>
+              <SessionElapsed session={session} fontSize={elapsedSize} />
+              <Text style={styles.startAt}>
+                {session.state === 'running'
+                  ? `${fmtTime(isoJstFromEpochMs(session.segmentStartedAtMs))} 開始`
+                  : '再開できます'}
+              </Text>
+              <View style={styles.focusBtnRow}>
+                {session.state === 'running' ? (
+                  <ScaleBtn onPress={onPause} style={{ flex: 1 }}>
+                    <View style={styles.pauseBtn}>
+                      <Text style={styles.pauseBtnText}>一時停止</Text>
+                    </View>
+                  </ScaleBtn>
+                ) : (
+                  <ScaleBtn onPress={onResume} style={{ flex: 1 }}>
+                    <View style={styles.resumeBtn}>
+                      <Text style={styles.resumeBtnText}>再開する</Text>
+                    </View>
+                  </ScaleBtn>
+                )}
+                <ScaleBtn onPress={onStop} style={{ flex: 1 }}>
+                  <View style={styles.stopBtn}>
+                    <Text style={styles.stopBtnText}>終了する</Text>
+                  </View>
+                </ScaleBtn>
+              </View>
             </View>
           ) : (
             <View style={styles.idleBox}>
@@ -192,7 +221,8 @@ export default function FocusScreen({
                       name,
                       task?.materialId,
                       task?.material,
-                      task ? undefined : freeSubject || undefined
+                      task ? undefined : freeSubject || undefined,
+                      task?.id
                     );
                     setSel('');
                     setFreeName('');
@@ -445,6 +475,45 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: C.slate,
     fontVariant: ['tabular-nums'],
+  },
+  focusBtnRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 8,
+    width: '100%',
+    maxWidth: 440,
+  },
+  pauseBtn: {
+    minHeight: 58,
+    paddingHorizontal: 20,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(20,24,32,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pauseBtnText: {
+    fontFamily: FONT,
+    color: C.ink,
+    fontSize: 17,
+    fontWeight: '500',
+  },
+  resumeBtn: {
+    minHeight: 58,
+    paddingHorizontal: 20,
+    borderRadius: 999,
+    backgroundColor: C.blue,
+    borderWidth: 1,
+    borderColor: 'rgba(59,91,255,0.4)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  resumeBtnText: {
+    fontFamily: FONT,
+    color: '#fff',
+    fontSize: 17,
+    fontWeight: '500',
   },
   stopBtn: {
     minHeight: 58,
