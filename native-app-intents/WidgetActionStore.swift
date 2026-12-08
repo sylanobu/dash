@@ -468,7 +468,7 @@ enum WidgetActionStore {
     for activity in Activity<TimerActivityAttributes>.activities {
       await activity.end(nil, dismissalPolicy: .immediate)
     }
-    let attributes = TimerActivityAttributes(materialName: snap.timer.displayName)
+    let attributes = TimerActivityAttributes(materialName: snap.timer.displayName, taskName: snap.timer.name)
     _ = try? Activity.request(
       attributes: attributes,
       content: ActivityContent(state: state, staleDate: nil),

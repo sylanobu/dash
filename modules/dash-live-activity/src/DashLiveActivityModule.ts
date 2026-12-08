@@ -19,7 +19,8 @@ declare class DashLiveActivityModule extends NativeModule {
     remainingCount: number,
     doneMinutes: number,
     totalMinutes: number,
-    taskId: string
+    taskId: string,
+    taskName: string
   ): Promise<string | null>;
   updateTimerActivity(
     isPaused: boolean,

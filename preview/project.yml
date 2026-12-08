@@ -29,6 +29,7 @@ targets:
     sources:
       - RenderTests.swift
       - ../targets/widget/Snapshot.swift
+      - ../targets/widget/WidgetDesign.swift
       - ../targets/widget/AppGroupResolver.swift
       - ../targets/widget/TasksWidget.swift
       - ../targets/widget/ScheduleWidget.swift

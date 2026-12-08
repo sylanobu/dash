@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Muse Dash",
+    "name": "しずく",
     "slug": "muse-dash-rn",
     "scheme": "musedash",
     "version": "1.0.0",
@@ -31,6 +31,11 @@
           "fetch",
           "processing"
         ]
+      },
+      "icon": {
+        "light": "./assets/icon.png",
+        "dark": "./assets/icon-dark.png",
+        "tinted": "./assets/icon-tinted.png"
       }
     },
     "android": {

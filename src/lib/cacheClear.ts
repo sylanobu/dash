@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { clearCalCache } from './calStore';
+import { clearDataCaches } from './dataCache';
 
 /**
  * Phase 11（項目3）: 設定タブの「キャッシュを削除」。
@@ -20,6 +21,8 @@ import { clearCalCache } from './calStore';
  */
 export async function clearAppCache(): Promise<void> {
   await clearCalCache();
+  // Phase 47: /api/data・/api/month の読み取りキャッシュも消す
+  await clearDataCaches();
   if (Platform.OS !== 'web') return;
   try {
     if (typeof caches !== 'undefined') {

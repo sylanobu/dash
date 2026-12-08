@@ -12,6 +12,7 @@ import {
   fetchStats,
 } from './api';
 import { resyncCalendar } from './calStore';
+import { saveDataCache, saveMonthCache } from './dataCache';
 import { addDays, mondayOf, todayJst } from './date';
 import { refreshDeadlineNotifications } from './deadlineNotify';
 import { refreshMorningNotification } from './morningNotify';
@@ -111,8 +112,13 @@ async function resyncEverything(): Promise<void> {
   if (data.status === 'fulfilled') {
     payload.data = data.value;
     syncOpenRecord(data.value.openRecord);
+    // Phase 47: 取得成功分は読み取りキャッシュへ保存する
+    void saveDataCache(data.value);
   }
-  if (month.status === 'fulfilled') payload.month = month.value;
+  if (month.status === 'fulfilled') {
+    payload.month = month.value;
+    void saveMonthCache(ym, month.value);
+  }
   if (stats.status === 'fulfilled') payload.stats = stats.value;
   if (recordSheet.status === 'fulfilled') {
     payload.recordSheet = recordSheet.value;

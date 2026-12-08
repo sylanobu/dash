@@ -8,7 +8,7 @@ import WidgetKit
 // アプリを開くボタンも残す。
 
 struct OpenDashIntent: AppIntent {
-  static var title: LocalizedStringResource = "Muse Dash を開く"
+  static var title: LocalizedStringResource = "しずくを開く"
   static var openAppWhenRun: Bool = true
 
   func perform() async throws -> some IntentResult {
@@ -20,11 +20,11 @@ struct DashControlWidget: ControlWidget {
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: "work.shirakatahidenobu.musedash.open") {
       ControlWidgetButton(action: OpenDashIntent()) {
-        Label("Muse Dash", systemImage: "timer")
+        Label("しずく", systemImage: "timer")
       }
     }
-    .displayName("Muse Dash を開く")
-    .description("Muse Dash を開きます")
+    .displayName("しずくを開く")
+    .description("しずくを開きます")
   }
 }
 
@@ -59,6 +59,6 @@ struct DashAddTaskControlWidget: ControlWidget {
       }
     }
     .displayName("課題追加")
-    .description("Muse Dash の課題追加フォームを開きます")
+    .description("しずくの課題追加フォームを開きます")
   }
 }

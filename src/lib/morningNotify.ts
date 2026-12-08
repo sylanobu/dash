@@ -175,7 +175,7 @@ export async function refreshMorningNotification(): Promise<void> {
     await m.cancelScheduledNotificationAsync(NOTIFY_ID).catch(() => {});
     await m.scheduleNotificationAsync({
       identifier: NOTIFY_ID,
-      content: { title: 'Muse Dash', body: morningBody(count, totalMin) },
+      content: { title: 'しずく', body: morningBody(count, totalMin) },
       trigger: {
         type: m.SchedulableTriggerInputTypes.DATE,
         date: new Date(plan.fireAt),

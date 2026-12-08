@@ -273,6 +273,16 @@ export function useHiddenCalendars(): string[] {
   return useSyncExternalStore(subscribe, () => hiddenCals);
 }
 
+/** フック外（widgetSync 等）から現在の明示オフ一覧を読む（Phase 48） */
+export function hiddenCalendarsNow(): string[] {
+  return hiddenCals;
+}
+
+/** フック外から現在の明示オン一覧を読む（Phase 48） */
+export function shownCalendarsNow(): string[] {
+  return shownCals;
+}
+
 export function useShownCalendars(): string[] {
   return useSyncExternalStore(subscribe, () => shownCals);
 }

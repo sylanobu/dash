@@ -5,7 +5,13 @@ import { API_BASE } from './config';
 import { mondayOf, todayJst } from './date';
 import { scheduleDeadlineRefresh } from './deadlineNotify';
 import { pendingOpenRecord, runMutation } from './offlineQueue';
-import { examCountdown, prefEnabled } from './prefs';
+import {
+  effectiveHiddenNames,
+  examCountdown,
+  hiddenCalendarsNow,
+  prefEnabled,
+  shownCalendarsNow,
+} from './prefs';
 import {
   clearTimerSession,
   getOpenRecord,
@@ -25,7 +31,8 @@ import {
   WidgetEventSnap,
   WidgetSnapshot,
   WidgetTimerSnap,
-  buildEventsForWidget,
+  addDaysYmd,
+  buildEventsForDay,
   buildWidgetSnapshot,
 } from './widgetSnapshot';
 
@@ -325,7 +332,9 @@ async function writeSnapshot(): Promise<void> {
       Date.now(),
       currentEvents(),
       getTimerSession(),
-      examCountdown()
+      examCountdown(),
+      currentEvents(1),
+      currentEvents(2)
     );
     writeAuth();
     writeGroupValue(SNAPSHOT_KEY, JSON.stringify(snap));
@@ -448,7 +457,8 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
         snap.remainingCount,
         snap.doneMinutes,
         snap.totalMinutes,
-        taskId
+        taskId,
+        t.name
       );
       activityMaterial = t.materialName;
       activityStartMs = startEpochMs;
@@ -483,7 +493,8 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
         snap.remainingCount,
         snap.doneMinutes,
         snap.totalMinutes,
-        taskId
+        taskId,
+        t.name
       );
       activityMaterial = t.materialName;
       activityStartMs = startEpochMs;
@@ -493,10 +504,20 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
   }
 }
 
-/** 今日の予定（生活ブロック除く）を calStore の現在データから作る */
-function currentEvents(): WidgetEventSnap[] {
+/**
+ * 指定日（0=今日）の予定を calStore の現在データから作る（Phase 48）。
+ * 表示設定（effectiveHiddenNames）を適用し、共有カレンダーの予定を
+ * ウィジェットへ漏らさない。終日の重複除去は buildEventsForDay 側。
+ */
+function currentEvents(dayOffset = 0): WidgetEventSnap[] {
   const today = lastData?.today ?? todayJst();
-  return buildEventsForWidget(getCalData()?.events ?? [], today);
+  const cal = getCalData();
+  const hidden = effectiveHiddenNames(
+    cal?.calendars ?? [],
+    hiddenCalendarsNow(),
+    shownCalendarsNow()
+  );
+  return buildEventsForDay(cal?.events ?? [], addDaysYmd(today, dayOffset), hidden);
 }
 
 /** 起動時に一度だけ呼ぶ: タイマー変化への追従を開始する */
@@ -532,6 +553,10 @@ export async function syncWidgetNow(): Promise<void> {
   await refreshCalWeek(mondayOf(lastData?.today ?? todayJst())).catch(
     () => false
   );
+  // Phase 48: 明日・明後日の予定を確実に持つため翌週も取る
+  await refreshCalWeek(
+    addDaysYmd(mondayOf(lastData?.today ?? todayJst()), 7)
+  ).catch(() => false);
   await writeSnapshot();
 }
 

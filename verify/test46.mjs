@@ -113,7 +113,7 @@ const data = {
 
 // スナップショット v2: タスクの識別情報が乗る
 const snap = buildWidgetSnapshot(data, null, 1000);
-assert('version=2', snap.version === 2);
+assert('version=3 (Phase 48)', snap.version === 3);
 assert('task id が乗る', snap.tasks[1].id === 't2');
 assert('task materialId が乗る', snap.tasks[1].materialId === 'm2');
 assert('task material が乗る', snap.tasks[1].material === '解釈ポラリス1');
@@ -250,7 +250,7 @@ const manyEvs = buildEventsForWidget(
   ),
   '2026-12-08'
 );
-assert('予定は12件上限', manyEvs.length === 12, String(manyEvs.length));
+assert('予定は16件上限 (Phase 48)', manyEvs.length === 16, String(manyEvs.length));
 const snapEv = buildWidgetSnapshot(data, null, 4000, evs);
 assert('スナップショットに events が乗る', snapEv.events.length === 3);
 assert('events 省略時は空', buildWidgetSnapshot(data, null, 5000).events.length === 0);

@@ -9,6 +9,7 @@ import { loginWithPassword, setApiToken } from './api';
 import { setCalUnauthorizedHandler } from './calStore';
 import { clearToken, loadToken, saveToken } from './storage';
 import { cancelAllDeadlineNotifications } from './deadlineNotify';
+import { clearDataCaches } from './dataCache';
 import { clearWidgetSnapshot } from './widgetSync';
 
 interface AuthState {
@@ -52,6 +53,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await clearWidgetSnapshot();
     // Phase 46: 締切リマインダーも残さない
     await cancelAllDeadlineNotifications();
+    // Phase 47: 読み取りキャッシュに前回のタスクを残さない
+    await clearDataCaches();
     await clearToken();
     setApiToken(null);
     setToken(null);

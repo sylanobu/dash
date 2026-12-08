@@ -2,13 +2,18 @@ import SwiftUI
 import WidgetKit
 import XCTest
 
-// Phase 46: ウィジェットの実物 SwiftUI を実寸（pt）で PNG 化するテスト。
+// Phase 48: ウィジェットの実物 SwiftUI を実寸（pt）で PNG 化するテスト。
 // iPhone 16e（390×844pt）の実寸: small 158×158 / medium 338×158 /
 // large 338×354 / accessoryRectangular 160×72 / circular 72×72 /
 // inline 234×26。Live Activity はロック画面 338×120、
 // Dynamic Island 展開 338×160 で描く。scale 3。
 // 出力先: 環境変数 PREVIEW_EXPORT_DIR（xcodebuild からは
 // TEST_RUNNER_PREVIEW_EXPORT_DIR で渡す）。無ければ Documents/previews。
+//
+// Phase 48 で widgetFamily を familyOverride で注入できるようにし、
+// 中サイズが小の引き伸ばしになる欠陥を直した。サンプルは
+// 通常／計測中／一時停止／全完了／期限超過／空／明日画面／当日／終了後／
+// stale を網羅する。
 
 @MainActor
 final class RenderTests: XCTestCase {
@@ -29,6 +34,7 @@ final class RenderTests: XCTestCase {
     try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
   }
 
+  /// dark=true はロック画面（アクセサリ・LA）想定の暗い地
   private func render<V: View>(_ view: V, size: CGSize, name: String, dark: Bool = false) throws {
     let content = ZStack {
       if dark {
@@ -36,9 +42,9 @@ final class RenderTests: XCTestCase {
       } else {
         LinearGradient(
           colors: [
-            Color(red: 0.05, green: 0.07, blue: 0.18),
-            Color(red: 0.10, green: 0.16, blue: 0.38),
-            Color(red: 0.04, green: 0.32, blue: 0.38),
+            Color(red: 0.78, green: 0.83, blue: 0.90),
+            Color(red: 0.85, green: 0.89, blue: 0.94),
+            Color(red: 0.75, green: 0.84, blue: 0.88),
           ],
           startPoint: .topLeading,
           endPoint: .bottomTrailing
@@ -56,23 +62,51 @@ final class RenderTests: XCTestCase {
     try data.write(to: exportDir.appendingPathComponent("\(name).png"))
   }
 
+  private func renderWidget<V: View>(_ view: V, family: WidgetFamily, name: String) throws {
+    let size: CGSize
+    var dark = false
+    switch family {
+    case .systemSmall: size = CGSize(width: 158, height: 158)
+    case .systemMedium: size = CGSize(width: 338, height: 158)
+    case .systemLarge: size = CGSize(width: 338, height: 354)
+    case .accessoryRectangular: size = CGSize(width: 160, height: 72); dark = true
+    case .accessoryCircular: size = CGSize(width: 72, height: 72); dark = true
+    case .accessoryInline: size = CGSize(width: 234, height: 26); dark = true
+    default: size = CGSize(width: 158, height: 158)
+    }
+    try render(view, size: size, name: name, dark: dark)
+  }
+
   // MARK: - サンプルデータ
 
-  private func task(_ id: String, _ title: String, _ est: Double, _ done: Bool, material: String? = nil) -> DashSnapshot.Task {
+  private func task(
+    _ id: String, _ title: String, _ done: Bool,
+    material: String? = nil, overdue: Bool = false, elapsed: Double = 0
+  ) -> DashSnapshot.Task {
     DashSnapshot.Task(
       id: id,
       title: title,
-      estValue: est,
+      estValue: 30,
       done: done,
       materialId: material == nil ? nil : "m-\(id)",
       material: material,
-      subject: nil
+      subject: nil,
+      overdue: overdue,
+      elapsedMinutesValue: elapsed
     )
   }
 
-  private func snapshot(timer: DashSnapshot.Timer, tasks: [DashSnapshot.Task], events: [DashSnapshot.Event] = [], stale: Bool = false) -> DashSnapshot {
+  private func snapshot(
+    timer: DashSnapshot.Timer,
+    tasks: [DashSnapshot.Task],
+    events: [DashSnapshot.Event] = [],
+    tomorrowEvents: [DashSnapshot.Event] = [],
+    dayAfterEvents: [DashSnapshot.Event] = [],
+    stale: Bool = false,
+    examDate: String = "2027-01-17"
+  ) -> DashSnapshot {
     var snap = DashSnapshot(
-      version: 2,
+      version: 3,
       date: stale ? "2026-12-07" : DashSnapshot.jstDateString(Date()),
       updatedAtEpochMs: Date().timeIntervalSince1970 * 1000,
       tasks: tasks,
@@ -80,33 +114,59 @@ final class RenderTests: XCTestCase {
       remainingMinutesValue: 0,
       totalMinutesValue: 0,
       doneMinutesValue: 0,
+      doneCount: 0,
+      actualMinutesTodayValue: 95,
+      hasActualMinutes: true,
+      recentCompleted: [
+        DashSnapshot.RecentCompleted(id: "t1", title: "場合の数 1-5", material: "青チャートIA", elapsedMinutesValue: 28),
+        DashSnapshot.RecentCompleted(id: "t0", title: "THEME 24", material: "解釈ポラリス1", elapsedMinutesValue: 22),
+        DashSnapshot.RecentCompleted(id: "t-1", title: "1-10", material: "基礎英作文", elapsedMinutesValue: 18),
+        DashSnapshot.RecentCompleted(id: "t-2", title: "801-900", material: "LEAP", elapsedMinutesValue: 12),
+      ],
+      materialActuals: [
+        DashSnapshot.MaterialActual(material: "青チャートIA", minutesValue: 45),
+        DashSnapshot.MaterialActual(material: "解釈ポラリス1", minutesValue: 30),
+        DashSnapshot.MaterialActual(material: "LEAP", minutesValue: 20),
+      ],
       timer: timer,
-      events: events
+      events: events,
+      tomorrowEvents: tomorrowEvents,
+      dayAfterEvents: dayAfterEvents,
+      examName: "共テ体験受験",
+      examDateISO: examDate
     )
     snap.recomputeCounts()
+    snap.doneCount = 4
     return snap
   }
 
   private var sampleTasks: [DashSnapshot.Task] {
     [
-      task("t1", "青チャート 場合の数 1-5", 30, true, material: "青チャートIA"),
-      task("t2", "解釈ポラリス THEME 25", 20, false, material: "解釈ポラリス1"),
-      task("t3", "河野塾 文化の始まり", 90, false, material: "河野塾 日本史通史"),
-      task("t4", "LEAP 901-1050", 25, false, material: "LEAP"),
-      task("t5", "基礎英作文 1-10", 80, false, material: "基礎英作文"),
-      task("t6", "古文常識 II", 15, false),
-      task("t7", "Aim High ⑮", 20, false, material: "Aim High"),
+      task("t1", "場合の数 1-5", true, material: "青チャートIA", elapsed: 28),
+      task("t2", "THEME 25", false, material: "解釈ポラリス1"),
+      task("t3", "文化の始まり", false, material: "河野塾 日本史通史"),
+      task("t4", "901-1050", false, material: "LEAP"),
+      task("t5", "1-10", false, material: "基礎英作文"),
+      task("t6", "II", false, material: "古文常識", overdue: true),
+      task("t7", "⑮", false, material: "Aim High"),
     ]
   }
 
   private func runningTimer() -> DashSnapshot.Timer {
-    DashSnapshot.Timer(
+    let nowMs = Date().timeIntervalSince1970 * 1000
+    return DashSnapshot.Timer(
       state: "running",
       materialName: "解釈ポラリス1",
-      startEpochMs: (Date().timeIntervalSince1970 - 754) * 1000,
+      startEpochMs: nowMs - 754_000,
       accumulatedSeconds: 0,
       recordId: "r1",
-      taskId: "t2"
+      taskId: "t2",
+      name: "THEME 25",
+      materialId: "m-t2",
+      material: "解釈ポラリス1",
+      subject: "英語",
+      segmentStartedAtEpochMs: nowMs - 754_000,
+      accumulatedMs: 0
     )
   }
 
@@ -119,7 +179,7 @@ final class RenderTests: XCTestCase {
       accumulatedSeconds: 754,
       recordId: "r1",
       taskId: "t2",
-      name: "解釈ポラリス THEME 25",
+      name: "THEME 25",
       materialId: "m-t2",
       material: "解釈ポラリス1",
       subject: "英語",
@@ -129,13 +189,16 @@ final class RenderTests: XCTestCase {
     )
   }
 
-  private func event(_ title: String, startOffsetMin: Double, endOffsetMin: Double, allDay: Bool = false, location: String? = nil) -> DashSnapshot.Event {
+  private func event(
+    _ title: String, startOffsetMin: Double, endOffsetMin: Double,
+    allDay: Bool = false, location: String? = nil
+  ) -> DashSnapshot.Event {
     let now = Date()
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime]
     formatter.timeZone = TimeZone(identifier: "Asia/Tokyo")
     return DashSnapshot.Event(
-      id: "e-\(title)",
+      id: "e-\(title)-\(Int(startOffsetMin))",
       title: title,
       startISO: formatter.string(from: now.addingTimeInterval(startOffsetMin * 60)),
       endISO: formatter.string(from: now.addingTimeInterval(endOffsetMin * 60)),
@@ -155,31 +218,54 @@ final class RenderTests: XCTestCase {
     ]
   }
 
+  private var sampleTomorrowEvents: [DashSnapshot.Event] {
+    [
+      event("学校", startOffsetMin: 1440 + 60, endOffsetMin: 1440 + 420),
+      event("東進 飛翔 第2回", startOffsetMin: 1440 + 600, endOffsetMin: 1440 + 690),
+    ]
+  }
+
   // MARK: - タスクウィジェット
 
   func testTaskWidgets() throws {
     let now = Date()
+    let idle = DashSnapshot.Timer(state: "idle")
     let running = snapshot(timer: runningTimer(), tasks: sampleTasks)
     let paused = snapshot(timer: pausedTimer(), tasks: sampleTasks)
-    let idle = snapshot(timer: DashSnapshot.Timer(state: "idle"), tasks: sampleTasks)
-    let allDone = snapshot(timer: DashSnapshot.Timer(state: "idle"), tasks: sampleTasks.map { var t = $0; t.done = true; return t })
-    let stale = snapshot(timer: DashSnapshot.Timer(state: "idle"), tasks: sampleTasks, stale: true)
+    let normal = snapshot(timer: idle, tasks: sampleTasks)
+    let allDone = snapshot(timer: idle, tasks: sampleTasks.map { var t = $0; t.done = true; t.overdue = false; return t })
+    let empty = snapshot(timer: idle, tasks: [])
+    let stale = snapshot(timer: idle, tasks: sampleTasks, stale: true)
 
-    try render(SmallView(snap: running), size: CGSize(width: 158, height: 158), name: "tasks-small-running")
-    try render(SmallView(snap: paused), size: CGSize(width: 158, height: 158), name: "tasks-small-paused")
-    try render(SmallView(snap: idle), size: CGSize(width: 158, height: 158), name: "tasks-small-idle")
-    try render(MediumView(snap: running), size: CGSize(width: 338, height: 158), name: "tasks-medium-running")
-    try render(MediumView(snap: paused), size: CGSize(width: 338, height: 158), name: "tasks-medium-paused")
-    try render(MediumView(snap: idle), size: CGSize(width: 338, height: 158), name: "tasks-medium-idle")
-    try render(MediumView(snap: allDone), size: CGSize(width: 338, height: 158), name: "tasks-medium-alldone")
-    try render(LargeView(snap: running), size: CGSize(width: 338, height: 354), name: "tasks-large-running")
-    try render(LargeView(snap: paused), size: CGSize(width: 338, height: 354), name: "tasks-large-paused")
-    try render(AccessoryRectangularView(snap: running), size: CGSize(width: 160, height: 72), name: "tasks-rectangular", dark: true)
-    try render(AccessoryCircularView(snap: running), size: CGSize(width: 72, height: 72), name: "tasks-circular", dark: true)
-    try render(
-      DashWidgetView(entry: DashEntry(date: now, snapshot: stale)),
-      size: CGSize(width: 338, height: 158),
-      name: "tasks-medium-stale"
+    for (snap, tag) in [(normal, "normal"), (running, "running"), (paused, "paused"), (allDone, "alldone"), (empty, "empty")] {
+      try renderWidget(
+        DashWidgetView(entry: DashEntry(date: now, snapshot: snap), familyOverride: .systemSmall),
+        family: .systemSmall, name: "tasks-small-\(tag)"
+      )
+      try renderWidget(
+        DashWidgetView(entry: DashEntry(date: now, snapshot: snap), familyOverride: .systemMedium),
+        family: .systemMedium, name: "tasks-medium-\(tag)"
+      )
+      try renderWidget(
+        DashWidgetView(entry: DashEntry(date: now, snapshot: snap), familyOverride: .systemLarge),
+        family: .systemLarge, name: "tasks-large-\(tag)"
+      )
+    }
+    try renderWidget(
+      DashWidgetView(entry: DashEntry(date: now, snapshot: stale), familyOverride: .systemMedium),
+      family: .systemMedium, name: "tasks-medium-stale"
+    )
+    try renderWidget(
+      DashWidgetView(entry: DashEntry(date: now, snapshot: running), familyOverride: .accessoryRectangular),
+      family: .accessoryRectangular, name: "tasks-rectangular"
+    )
+    try renderWidget(
+      DashWidgetView(entry: DashEntry(date: now, snapshot: running), familyOverride: .accessoryCircular),
+      family: .accessoryCircular, name: "tasks-circular"
+    )
+    try renderWidget(
+      DashWidgetView(entry: DashEntry(date: now, snapshot: running), familyOverride: .accessoryInline),
+      family: .accessoryInline, name: "tasks-inline"
     )
   }
 
@@ -187,38 +273,86 @@ final class RenderTests: XCTestCase {
 
   func testScheduleWidgets() throws {
     let now = Date()
-    let normal = snapshot(timer: DashSnapshot.Timer(state: "idle"), tasks: [], events: sampleEvents)
-    let empty = snapshot(timer: DashSnapshot.Timer(state: "idle"), tasks: [], events: [])
+    let idle = DashSnapshot.Timer(state: "idle")
+    let normal = snapshot(timer: idle, tasks: [], events: sampleEvents, tomorrowEvents: sampleTomorrowEvents)
+    let finished = snapshot(
+      timer: idle, tasks: [],
+      events: [event("終わった予定", startOffsetMin: -180, endOffsetMin: -60)],
+      tomorrowEvents: sampleTomorrowEvents,
+      dayAfterEvents: [event("模試", startOffsetMin: 2880 + 60, endOffsetMin: 2880 + 300)]
+    )
+    let allDayOnly = snapshot(
+      timer: idle, tasks: [],
+      events: [event("書道展", startOffsetMin: -60, endOffsetMin: 600, allDay: true)]
+    )
+    let empty = snapshot(timer: idle, tasks: [], events: [])
+    let stale = snapshot(timer: idle, tasks: [], events: sampleEvents, stale: true)
 
-    try render(ScheduleSmallView(snap: normal, now: now), size: CGSize(width: 158, height: 158), name: "schedule-small")
-    try render(ScheduleMediumView(snap: normal, now: now), size: CGSize(width: 338, height: 158), name: "schedule-medium")
-    try render(ScheduleLargeView(snap: normal, now: now), size: CGSize(width: 338, height: 354), name: "schedule-large")
-    try render(ScheduleMediumView(snap: empty, now: now), size: CGSize(width: 338, height: 158), name: "schedule-medium-empty")
-    try render(ScheduleRectangularView(snap: normal, now: now), size: CGSize(width: 160, height: 72), name: "schedule-rectangular", dark: true)
-    try render(ScheduleCircularView(snap: normal, now: now), size: CGSize(width: 72, height: 72), name: "schedule-circular", dark: true)
+    for (snap, tag) in [(normal, "normal"), (finished, "tomorrow"), (allDayOnly, "allday"), (empty, "empty")] {
+      try renderWidget(
+        ScheduleWidgetView(entry: ScheduleEntry(date: now, snapshot: snap), familyOverride: .systemSmall),
+        family: .systemSmall, name: "schedule-small-\(tag)"
+      )
+      try renderWidget(
+        ScheduleWidgetView(entry: ScheduleEntry(date: now, snapshot: snap), familyOverride: .systemMedium),
+        family: .systemMedium, name: "schedule-medium-\(tag)"
+      )
+      try renderWidget(
+        ScheduleWidgetView(entry: ScheduleEntry(date: now, snapshot: snap), familyOverride: .systemLarge),
+        family: .systemLarge, name: "schedule-large-\(tag)"
+      )
+    }
+    try renderWidget(
+      ScheduleWidgetView(entry: ScheduleEntry(date: now, snapshot: stale), familyOverride: .systemLarge),
+      family: .systemLarge, name: "schedule-large-stale"
+    )
+    try renderWidget(
+      ScheduleWidgetView(entry: ScheduleEntry(date: now, snapshot: normal), familyOverride: .accessoryRectangular),
+      family: .accessoryRectangular, name: "schedule-rectangular"
+    )
+    try renderWidget(
+      ScheduleWidgetView(entry: ScheduleEntry(date: now, snapshot: normal), familyOverride: .accessoryCircular),
+      family: .accessoryCircular, name: "schedule-circular"
+    )
+    try renderWidget(
+      ScheduleWidgetView(entry: ScheduleEntry(date: now, snapshot: normal), familyOverride: .accessoryInline),
+      family: .accessoryInline, name: "schedule-inline"
+    )
   }
 
   // MARK: - 試験カウントダウン
 
   func testCountdownWidgets() throws {
     let now = Date()
-    var snap = snapshot(timer: DashSnapshot.Timer(state: "idle"), tasks: sampleTasks)
-    snap.examName = "共テ体験受験"
-    snap.examDateISO = "2027-01-17"
-    let entry = DashEntry(date: now, snapshot: snap)
-    try render(CountdownWidgetView(entry: entry), size: CGSize(width: 158, height: 158), name: "countdown-small")
-    try render(CountdownWidgetView(entry: entry), size: CGSize(width: 338, height: 158), name: "countdown-medium")
-    try render(
-      CountdownRectangularView(examName: snap.examNameValue, days: snap.examDaysRemaining(at: now), snap: snap, stale: false),
-      size: CGSize(width: 160, height: 72),
-      name: "countdown-rectangular",
-      dark: true
+    let idle = DashSnapshot.Timer(state: "idle")
+    let normal = snapshot(timer: idle, tasks: sampleTasks)
+    let running = snapshot(timer: runningTimer(), tasks: sampleTasks)
+    let tomorrow = DashSnapshot.jstDateString(now.addingTimeInterval(86400))
+    let oneDay = snapshot(timer: idle, tasks: sampleTasks, examDate: tomorrow)
+    let today = snapshot(timer: idle, tasks: sampleTasks, examDate: DashSnapshot.jstDateString(now))
+    let ended = snapshot(timer: idle, tasks: sampleTasks, examDate: "2026-12-01")
+
+    for (snap, tag) in [(normal, "normal"), (running, "running"), (oneDay, "1day"), (today, "today"), (ended, "ended")] {
+      try renderWidget(
+        CountdownWidgetView(entry: DashEntry(date: now, snapshot: snap), familyOverride: .systemSmall),
+        family: .systemSmall, name: "countdown-small-\(tag)"
+      )
+      try renderWidget(
+        CountdownWidgetView(entry: DashEntry(date: now, snapshot: snap), familyOverride: .systemMedium),
+        family: .systemMedium, name: "countdown-medium-\(tag)"
+      )
+    }
+    try renderWidget(
+      CountdownWidgetView(entry: DashEntry(date: now, snapshot: normal), familyOverride: .accessoryRectangular),
+      family: .accessoryRectangular, name: "countdown-rectangular"
     )
-    try render(
-      CountdownCircularView(days: snap.examDaysRemaining(at: now)),
-      size: CGSize(width: 72, height: 72),
-      name: "countdown-circular",
-      dark: true
+    try renderWidget(
+      CountdownWidgetView(entry: DashEntry(date: now, snapshot: normal), familyOverride: .accessoryCircular),
+      family: .accessoryCircular, name: "countdown-circular"
+    )
+    try renderWidget(
+      CountdownWidgetView(entry: DashEntry(date: now, snapshot: normal), familyOverride: .accessoryInline),
+      family: .accessoryInline, name: "countdown-inline"
     )
   }
 
@@ -234,30 +368,6 @@ final class RenderTests: XCTestCase {
       totalMinutes: 260,
       taskId: "t2"
     )
-    try render(
-      TimerLockScreenView(materialName: "解釈ポラリス1", state: state)
-        .padding()
-        .background(Color(red: 0.06, green: 0.09, blue: 0.24)),
-      size: CGSize(width: 338, height: 120),
-      name: "liveactivity-lockscreen",
-      dark: true
-    )
-    let expanded = VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Label("解釈ポラリス1", systemImage: "timer")
-          .font(.caption.bold())
-        Spacer()
-        ElapsedText(state: state)
-          .font(.caption.bold())
-          .monospacedDigit()
-      }
-      TimerExpandedBottomView(state: state)
-    }
-    .padding()
-    .background(Color.black)
-    .foregroundStyle(.white)
-    try render(expanded, size: CGSize(width: 338, height: 160), name: "liveactivity-expanded", dark: true)
-
     let pausedState = TimerActivityAttributes.ContentState(
       isPaused: true,
       startEpochMs: (Date().timeIntervalSince1970 - 754) * 1000,
@@ -267,28 +377,50 @@ final class RenderTests: XCTestCase {
       totalMinutes: 260,
       taskId: "t2"
     )
-    try render(
-      TimerLockScreenView(materialName: "解釈ポラリス1", state: pausedState)
-        .padding()
-        .background(Color(red: 0.06, green: 0.09, blue: 0.24)),
-      size: CGSize(width: 338, height: 120),
-      name: "liveactivity-lockscreen-paused",
-      dark: true
-    )
-    let pausedExpanded = VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Label("解釈ポラリス1", systemImage: "timer")
-          .font(.caption.bold())
-        Spacer()
-        ElapsedText(state: pausedState)
-          .font(.caption.bold())
-          .monospacedDigit()
+
+    for (s, tag) in [(state, "running"), (pausedState, "paused")] {
+      try render(
+        TimerLockScreenView(materialName: "解釈ポラリス1", taskName: "THEME 25", state: s)
+          .padding(14)
+          .background(DashColor.ground),
+        size: CGSize(width: 338, height: 120),
+        name: "liveactivity-lockscreen-\(tag)"
+      )
+      let expanded = VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 6) {
+          LiveDot(paused: s.isPaused)
+          OneLineTitle(material: "解釈ポラリス1", content: "THEME 25", size: 15, weight: .semibold, color: .white)
+          Spacer()
+          ElapsedText(state: s)
+            .font(.system(size: 15, weight: .semibold).monospacedDigit())
+            .foregroundStyle(s.isPaused ? Color.gray : Color.white)
+        }
+        TimerExpandedBottomView(state: s)
       }
-      TimerExpandedBottomView(state: pausedState)
+      .padding(14)
+      .background(Color.black)
+      try render(expanded, size: CGSize(width: 338, height: 160), name: "liveactivity-expanded-\(tag)", dark: true)
+
+      let compact = HStack(spacing: 6) {
+        if s.isPaused {
+          Image(systemName: "pause.fill").font(.system(size: 12)).foregroundStyle(.gray)
+        } else {
+          LiveDot(paused: false, size: 8)
+        }
+        ElapsedText(state: s)
+          .font(.system(size: 13).monospacedDigit())
+          .foregroundStyle(s.isPaused ? Color.gray : Color.white)
+      }
+      .padding(.horizontal, 10)
+      .background(Color.black)
+      try render(compact, size: CGSize(width: 120, height: 36), name: "liveactivity-compact-\(tag)", dark: true)
+
+      let minimal = MinimalElapsedText(state: s)
+        .font(.system(size: 11).monospacedDigit())
+        .foregroundStyle(s.isPaused ? Color.gray : Color.white)
+        .padding(.horizontal, 8)
+        .background(Color.black)
+      try render(minimal, size: CGSize(width: 64, height: 36), name: "liveactivity-minimal-\(tag)", dark: true)
     }
-    .padding()
-    .background(Color.black)
-    .foregroundStyle(.white)
-    try render(pausedExpanded, size: CGSize(width: 338, height: 160), name: "liveactivity-expanded-paused", dark: true)
   }
 }

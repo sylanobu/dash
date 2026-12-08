@@ -2,7 +2,7 @@
 module.exports = (config) => ({
   type: 'widget',
   name: 'DashWidget',
-  displayName: 'Muse Dash',
+  displayName: 'しずく',
   icon: '../../assets/icon.png',
   deploymentTarget: '18.0',
   entitlements: {

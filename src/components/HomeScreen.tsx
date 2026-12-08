@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -20,9 +20,10 @@ import {
   DashData,
   DashRecord,
   DashTask,
-  fetchData,
   recordLabelParts,
 } from '../lib/api';
+import { fetchDataWithCache, loadDataCache } from '../lib/dataCache';
+import { offlineNoticeText } from '../lib/dataCachePlan';
 import { runMutation } from '../lib/offlineQueue';
 import { PILL_SPRING } from '../lib/anim';
 import { useAuth } from '../lib/AuthContext';
@@ -187,6 +188,12 @@ export default function HomeScreen() {
   const insets = useSafeAreaInsets();
   const [data, setData] = useState<DashData | null>(null);
   const [err, setErr] = useState('');
+  // Phase 47: キャッシュ表示中はその取得時刻を持ち、案内を出す
+  const [cachedAt, setCachedAt] = useState<number | null>(null);
+  const dataRef = useRef<DashData | null>(null);
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
   const [refreshing, setRefreshing] = useState(false);
   const [sel, setSel] = useState('');
   const [freeName, setFreeName] = useState('');
@@ -207,10 +214,29 @@ export default function HomeScreen() {
   }, [data]);
 
   const load = useCallback(async (): Promise<boolean> => {
+    // Phase 47: 表示が無いときはまずキャッシュを出してから取り直す
+    // （オフライン起動でも前回のタスクが見える。取得できれば差し替わる）
+    let haveData = !!dataRef.current;
+    if (!haveData) {
+      const c = await loadDataCache();
+      if (c) {
+        setData(c.payload);
+        setCachedAt(c.savedAt);
+        haveData = true;
+      }
+    }
     try {
-      const d = await fetchData();
-      setData(d);
-      syncOpenRecord(d.openRecord);
+      const r = await fetchDataWithCache();
+      if (r.fromCache) {
+        // 表示中の楽観表示（未送信の操作）は古いキャッシュで巻き戻さない
+        if (!haveData) setData(r.data);
+        setCachedAt(r.cachedAt);
+        setErr('');
+        return false;
+      }
+      setData(r.data);
+      syncOpenRecord(r.data.openRecord);
+      setCachedAt(null);
       setErr('');
       return true;
     } catch (e) {
@@ -218,7 +244,7 @@ export default function HomeScreen() {
         await signOut();
         return false;
       }
-      setErr('読み込みに失敗しました');
+      if (!haveData) setErr('読み込みに失敗しました');
       return false;
     }
   }, [signOut]);
@@ -231,6 +257,7 @@ export default function HomeScreen() {
         if (payload.data) {
           setData(payload.data);
           syncOpenRecord(payload.data.openRecord);
+          setCachedAt(null);
           setErr('');
           return;
         }
@@ -757,6 +784,18 @@ export default function HomeScreen() {
           )}
         </View>
 
+        {/* Phase 47: キャッシュ表示中の案内（オフライン起動など） */}
+        {cachedAt != null && (
+          <View style={styles.offlineNotice}>
+            <Text style={styles.offlineNoticeText}>
+              {offlineNoticeText(cachedAt, data.today)}
+            </Text>
+            <Pressable onPress={() => void requestResync('all')} hitSlop={8}>
+              <Text style={styles.offlineRetry}>再読み込み</Text>
+            </Pressable>
+          </View>
+        )}
+
         {/* タイマー */}
         <View style={[common.card, { marginTop: 0 }]}>
           <GlassFill radius={26} />
@@ -1018,6 +1057,33 @@ function RecordRow({
 const styles = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center', gap: 14 },
   errText: { fontFamily: FONT, color: C.red, fontSize: 14 },
+  // Phase 47: キャッシュ表示中の案内帯
+  offlineNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 14,
+    marginBottom: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.hair,
+    backgroundColor: 'rgba(255,255,255,0.55)',
+  },
+  offlineNoticeText: {
+    fontFamily: FONT,
+    fontSize: 12.5,
+    color: C.slate,
+    flex: 1,
+    lineHeight: 18,
+  },
+  offlineRetry: {
+    fontFamily: FONT,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: C.blue,
+  },
   // .head: padding 24px 14px 30px。
   // Web では .head が margin:0 auto の flex 子のため、スマホ幅では中身幅に
   // 縮んで中央寄せになる（実測: 390px で幅 295px・x=48）。それを再現する。

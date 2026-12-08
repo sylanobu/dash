@@ -498,9 +498,9 @@ export default function SettingsScreen() {
           <Text style={[styles.note, { marginTop: 10 }]}>
             アプリのアイコンに今日の残りタスク数を表示します。ウィジェットはホーム画面を長押し→「＋」から追加でき、チェックでタスク完了、再生ボタンでタイマーを直接開始できます。学習タイマーを開始するとロック画面に経過時間が出ます（アプリ版のみ）。
             {badgeOn && badgeState === 'denied'
-              ? ' 通知が許可されていないため、バッジは表示されません。iOS の設定→通知→Muse Dash から許可してください。'
+              ? ' 通知が許可されていないため、バッジは表示されません。iOS の設定→通知→しずく から許可してください。'
               : badgeOn && badgeState === 'badgeOff'
-                ? ' iOS の設定でバッジがオフになっています。設定→通知→Muse Dash で「バッジ」をオンにしてください。'
+                ? ' iOS の設定でバッジがオフになっています。設定→通知→しずく で「バッジ」をオンにしてください。'
                 : badgeOn && badgeState === 'undetermined'
                   ? ' バッジ表示には通知の許可が必要です。'
                   : ''}
@@ -724,7 +724,7 @@ export default function SettingsScreen() {
         </View>
 
         <View style={styles.footer}>
-          <Text style={styles.footerText}>Muse Dash バージョン {version}</Text>
+          <Text style={styles.footerText}>しずく バージョン {version}</Text>
           <Text style={styles.footerText}>
             最終更新 {fmtBuildDate(BUILD_DATE_ISO)}
           </Text>

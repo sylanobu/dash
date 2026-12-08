@@ -10,6 +10,10 @@ import type { TimerSession } from './timerSessionPlan';
  * Phase 46 で version 2 へ: タスクに id / materialId / material / subject、
  * タイマーに recordId / taskId を追加（ウィジェット直接操作用）。
  * Swift 側は新フィールドを任意項目として読むため v1 スナップショットも読める。
+ *
+ * Phase 48 で version 3 へ: 実績分（actualMinutesToday）、完了件数、
+ * 期限超過フラグ、タスクごとの実績分、直近の完了、教材別実績、
+ * 明日・明後日の予定を追加。目安（est）は互換のため残すが表示には使わない。
  */
 
 export interface WidgetTaskSnap {
@@ -20,6 +24,24 @@ export interface WidgetTaskSnap {
   materialId: string | null;
   material: string;
   subject: string;
+  /** Phase 48: 実施日が今日より前で未完了（期限超過） */
+  overdue: boolean;
+  /** Phase 48: このタスクの今日の実績分（記録DBのセッション合計） */
+  elapsedMinutes: number;
+}
+
+/** Phase 48: 直近に完了したタスク（全完了画面・大の完了済み欄用） */
+export interface WidgetRecentCompleted {
+  id: string;
+  title: string;
+  material: string;
+  elapsedMinutes: number;
+}
+
+/** Phase 48: 教材別の今日の実績（大の計測中画面用） */
+export interface WidgetMaterialActual {
+  material: string;
+  minutes: number;
 }
 
 export type WidgetTimerSnap =
@@ -73,7 +95,7 @@ export interface WidgetEventSnap {
 }
 
 export interface WidgetSnapshot {
-  version: 2;
+  version: 3;
   /** JST の日付 "YYYY-MM-DD" */
   date: string;
   updatedAtEpochMs: number;
@@ -82,9 +104,26 @@ export interface WidgetSnapshot {
   remainingMinutes: number;
   totalMinutes: number;
   doneMinutes: number;
+  /** Phase 48: 完了件数 */
+  doneCount: number;
+  /**
+   * Phase 48: 今日の実績分（終了済み記録の合計）。
+   * 計測中セグメントは含めない（Swift 側がライブ経過を足す）。
+   */
+  actualMinutesToday: number;
+  /** Phase 48: 実績が読めたか（false の間は件数のみ表示し実績を出さない） */
+  hasActualMinutes: boolean;
+  /** Phase 48: 直近の完了タスク（新しい順、最大6件） */
+  recentCompleted: WidgetRecentCompleted[];
+  /** Phase 48: 教材別実績（多い順、最大3件） */
+  materialActuals: WidgetMaterialActual[];
   timer: WidgetTimerSnap;
   /** Phase 46: 今日の予定（生活ブロック＝計画カレンダーは除く） */
   events: WidgetEventSnap[];
+  /** Phase 48: 明日の予定（明日画面・ピーク用） */
+  tomorrowEvents: WidgetEventSnap[];
+  /** Phase 48: 明後日の予定（大のピーク用） */
+  dayAfterEvents: WidgetEventSnap[];
   /** Phase 46: 試験カウントダウン */
   examName: string;
   examDateISO: string;
@@ -107,18 +146,22 @@ export function normalizeExamCountdown(exam?: {
 }
 
 /**
- * 今日の予定をウィジェット用に整える（Phase 46）。
- * 生活ブロック（計画カレンダー）は除き、今日と重なる予定だけを
- * 終日→開始時刻順に並べて最大12件。
+ * 指定日の予定をウィジェット用に整える（Phase 48 で一般化）。
+ * 生活ブロック（計画カレンダー）と表示設定で非表示のカレンダーは除き、
+ * その日と重なる予定だけを終日→開始時刻順に並べて最大16件。
+ * 終日の重複（同じ題名＋同じ日）は1件に寄せる（共有カレンダーの
+ * 二重表示対策。Phase 48 の既知バグ修正）。
  */
-export function buildEventsForWidget(
+export function buildEventsForDay(
   events: CalEvent[],
-  today: string
+  day: string,
+  hiddenNames: string[] = []
 ): WidgetEventSnap[] {
-  const dayStart = Date.parse(`${today}T00:00:00+09:00`);
+  const hidden = new Set(hiddenNames);
+  const dayStart = Date.parse(`${day}T00:00:00+09:00`);
   const dayEnd = dayStart + 86400000;
   const picked = events
-    .filter((ev) => !isLifeBlock(ev))
+    .filter((ev) => !isLifeBlock(ev) && !hidden.has(ev.calendar))
     .map((ev) => {
       const startISO = toIsoLocal(ev.start);
       let endISO = toIsoLocal(ev.end);
@@ -149,7 +192,32 @@ export function buildEventsForWidget(
     if (a.startMs !== b.startMs) return a.startMs - b.startMs;
     return a.snap.title.localeCompare(b.snap.title, 'ja');
   });
-  return picked.slice(0, 12).map((x) => x.snap);
+  const seenAllDay = new Set<string>();
+  const deduped = picked.filter(({ snap }) => {
+    if (!snap.allDay) return true;
+    const key = `${snap.title}|${snap.startISO.slice(0, 10)}`;
+    if (seenAllDay.has(key)) return false;
+    seenAllDay.add(key);
+    return true;
+  });
+  return deduped.slice(0, 16).map((x) => x.snap);
+}
+
+/** 今日の予定（buildEventsForDay の互換ラッパー） */
+export function buildEventsForWidget(
+  events: CalEvent[],
+  today: string,
+  hiddenNames: string[] = []
+): WidgetEventSnap[] {
+  return buildEventsForDay(events, today, hiddenNames);
+}
+
+/** "YYYY-MM-DD" に日数を足す（JST の暦日演算） */
+export function addDaysYmd(ymd: string, days: number): string {
+  const ms = Date.parse(`${ymd}T00:00:00+09:00`) + days * 86400000;
+  const d = new Date(ms + 9 * 3600000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
 }
 
 /**
@@ -222,14 +290,39 @@ export function taskIdForRecord(
   return hit?.id;
 }
 
+/** 記録1件の実績分（終了済みのみ。計測中は 0） */
+function recordMinutes(rec: DashRecord): number {
+  if (!rec.start || !rec.end) return 0;
+  const s = Date.parse(rec.start);
+  const e = Date.parse(rec.end);
+  if (Number.isNaN(s) || Number.isNaN(e) || e <= s) return 0;
+  return (e - s) / 60000;
+}
+
 export function buildWidgetSnapshot(
   data: DashData | null,
   rec: DashRecord | null,
   nowMs: number,
   events: WidgetEventSnap[] = [],
   session: TimerSession | null = null,
-  exam?: { name?: string; date?: string }
+  exam?: { name?: string; date?: string },
+  tomorrowEvents: WidgetEventSnap[] = [],
+  dayAfterEvents: WidgetEventSnap[] = []
 ): WidgetSnapshot {
+  const today = data?.today ?? todayJst();
+  const records = data?.todayRecords ?? [];
+  // Phase 48: 実績は記録DBのセッションから数える（目安ベースの旧 doneMinutes とは別）
+  const actualMinutesToday = Math.round(
+    records.reduce((s, r) => s + recordMinutes(r), 0)
+  );
+  const taskElapsed = (title: string, materialId: string | null): number =>
+    Math.round(
+      records
+        .filter(
+          (r) => r.name === title && (r.materialId ?? null) === (materialId ?? null)
+        )
+        .reduce((s, r) => s + recordMinutes(r), 0)
+    );
   const tasks: WidgetTaskSnap[] = (data?.todayTasks ?? [])
     .slice(0, 30)
     .map((t) => ({
@@ -240,22 +333,62 @@ export function buildWidgetSnapshot(
       materialId: t.materialId ?? null,
       material: t.material || '',
       subject: t.subject || '',
+      overdue: !t.done && !!t.date && t.date < today,
+      elapsedMinutes: taskElapsed(t.title, t.materialId ?? null),
     }));
   const remaining = tasks.filter((t) => !t.done);
   const sum = (xs: WidgetTaskSnap[]) => xs.reduce((s, t) => s + (t.est || 0), 0);
+  // 直近の完了: そのタスクの最後の記録の終了時刻が新しい順
+  const lastEndFor = (title: string, materialId: string | null): number =>
+    records
+      .filter(
+        (r) => r.name === title && (r.materialId ?? null) === (materialId ?? null) && r.end
+      )
+      .reduce((m, r) => Math.max(m, Date.parse(r.end as string) || 0), 0);
+  const recentCompleted: WidgetRecentCompleted[] = tasks
+    .filter((t) => t.done)
+    .sort(
+      (a, b) =>
+        lastEndFor(b.title, b.materialId) - lastEndFor(a.title, a.materialId)
+    )
+    .slice(0, 6)
+    .map((t) => ({
+      id: t.id,
+      title: t.title,
+      material: t.material,
+      elapsedMinutes: t.elapsedMinutes,
+    }));
+  const byMaterial = new Map<string, number>();
+  for (const r of records) {
+    const min = recordMinutes(r);
+    if (min <= 0) continue;
+    const key = r.material || r.name || '学習';
+    byMaterial.set(key, (byMaterial.get(key) ?? 0) + min);
+  }
+  const materialActuals: WidgetMaterialActual[] = [...byMaterial.entries()]
+    .map(([material, minutes]) => ({ material, minutes: Math.round(minutes) }))
+    .sort((a, b) => b.minutes - a.minutes)
+    .slice(0, 3);
   return {
-    version: 2,
-    date: data?.today ?? todayJst(),
+    version: 3,
+    date: today,
     updatedAtEpochMs: nowMs,
     tasks,
     remainingCount: remaining.length,
     remainingMinutes: sum(remaining),
     totalMinutes: sum(tasks),
     doneMinutes: sum(tasks.filter((t) => t.done)),
+    doneCount: tasks.filter((t) => t.done).length,
+    actualMinutesToday,
+    hasActualMinutes: data !== null,
+    recentCompleted,
+    materialActuals,
     timer: session
       ? timerSnapFromSession(session)
       : timerSnapFromRecord(rec, taskIdForRecord(data, rec)),
     events,
+    tomorrowEvents,
+    dayAfterEvents,
     examName: normalizeExamCountdown(exam).name,
     examDateISO: normalizeExamCountdown(exam).date,
   };

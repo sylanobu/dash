@@ -28,4 +28,7 @@ struct TimerActivityAttributes: ActivityAttributes {
   }
 
   var materialName: String
+  /// Phase 48: 記録名（タスク名）。LA の題名「教材│内容」の内容側。
+  /// 旧 Activity の復元を壊さないよう任意項目にする。
+  var taskName: String?
 }

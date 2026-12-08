@@ -1,12 +1,11 @@
 import SwiftUI
 import WidgetKit
 
-// Phase 46: 今日の予定ウィジェット。
-// データはアプリが App Group へ書いたスナップショットの events
-// （生活ブロック＝計画カレンダーはアプリ側で除外済み）。
-// タイムラインは各予定の開始・終了境界で切り替え、アプリを開かなくても
-// 「次の予定」が繰り上がる。終了した予定は表示時刻基準で落とす。
-// タップでカレンダータブ（musedash://calendar）へ。
+// 今日の予定ウィジェット（Phase 48 で最終仕様 v2 へ全面改訂）。
+// 終わった予定は出さない。時刻は 0 埋め tabular で開始・終了の2列の
+// 右端を揃え、「終日」「明日」は終了列の右端に置く。進行中は青のみで示す
+// （大きさ・太さは全行同じ）。余りは明日の予定をのぞかせる。
+// 今日が終わったら明日画面（見出しは朱）。タップでカレンダータブへ。
 
 struct ScheduleEntry: TimelineEntry {
   var date: Date
@@ -15,10 +14,14 @@ struct ScheduleEntry: TimelineEntry {
 
 struct ScheduleProvider: TimelineProvider {
   func placeholder(in context: Context) -> ScheduleEntry {
-    ScheduleEntry(date: Date(), snapshot: nil)
+    ScheduleEntry(date: Date(), snapshot: DashSnapshot.sample())
   }
 
   func getSnapshot(in context: Context, completion: @escaping (ScheduleEntry) -> Void) {
+    if context.isPreview {
+      completion(ScheduleEntry(date: Date(), snapshot: DashSnapshot.sample()))
+      return
+    }
     completion(ScheduleEntry(date: Date(), snapshot: DashSnapshot.load()))
   }
 
@@ -28,17 +31,18 @@ struct ScheduleProvider: TimelineProvider {
     let midnight = DashSnapshot.nextMidnightJst(after: now)
     var dates: [Date] = [now]
     if let snap {
-      for event in snap.todaysEvents where !event.allDay {
-        if let start = event.startDate, start > now, start < midnight {
+      // 予定の開始・終了境界で切り替え、アプリを開かなくても繰り上がる
+      for event in snap.todaysEvents + snap.tomorrowsEvents where !event.allDay {
+        if let start = event.startDate, start > now, start < midnight.addingTimeInterval(86400) {
           dates.append(start)
         }
-        if let end = event.endDate, end > now, end < midnight {
+        if let end = event.endDate, end > now, end < midnight.addingTimeInterval(86400) {
           dates.append(end)
         }
       }
     }
     dates.append(midnight)
-    let entries = dates.sorted().prefix(24).map { ScheduleEntry(date: $0, snapshot: snap) }
+    let entries = dates.sorted().prefix(32).map { ScheduleEntry(date: $0, snapshot: snap) }
     completion(Timeline(entries: Array(entries), policy: .after(midnight.addingTimeInterval(3600))))
   }
 }
@@ -63,21 +67,16 @@ struct DashScheduleWidget: Widget {
 }
 
 struct ScheduleWidgetView: View {
-  @Environment(\.widgetFamily) private var family
+  @Environment(\.widgetFamily) private var envFamily
   var entry: ScheduleEntry
+  var familyOverride: WidgetFamily? = nil
+
+  private var family: WidgetFamily { familyOverride ?? envFamily }
 
   var body: some View {
     content
       .containerBackground(for: .widget) {
-        LinearGradient(
-          colors: [
-            Color(red: 0.05, green: 0.07, blue: 0.18),
-            Color(red: 0.10, green: 0.16, blue: 0.38),
-            Color(red: 0.04, green: 0.32, blue: 0.38),
-          ],
-          startPoint: .topLeading,
-          endPoint: .bottomTrailing
-        )
+        DashWidgetBackground()
       }
   }
 
@@ -98,267 +97,503 @@ struct ScheduleWidgetView: View {
       default:
         ScheduleSmallView(snap: snap, now: entry.date)
       }
+    } else if entry.snapshot != nil {
+      // 古いスナップショット: 行は残さず更新を促す（予定大の stale 帯は
+      // スナップショット自体が古い場合に大だけ出す。下の Large 側で扱う）
+      DashStaleView(message: "今日の予定を表示します")
     } else {
-      ScheduleStaleView()
+      DashStaleView(message: "今日の予定を表示します")
     }
   }
 
   private func inlineText(_ snap: DashSnapshot) -> String {
-    guard let next = snap.nextEvent(at: entry.date), let start = next.startDate else {
-      return snap.allDayEvents.isEmpty ? "今日の予定なし" : "終日 \(snap.allDayEvents[0].title)"
+    if let next = snap.nextEvent(at: entry.date), let start = next.startDate, let end = next.endDate {
+      return "\(DashSnapshot.hhmm(start))–\(DashSnapshot.hhmm(end)) \(next.title)"
     }
-    return "次 \(DashSnapshot.hhmm(start)) \(next.title)"
+    if let allDay = snap.allDayEvents.first {
+      return "終日 \(allDay.title)"
+    }
+    if let tomorrow = snap.tomorrowRows.first, let start = tomorrow.startDate {
+      return "明日 \(DashSnapshot.hhmm(start)) \(tomorrow.title)"
+    }
+    return "予定はありません"
   }
 }
 
-// MARK: - 小（次の予定）
+// MARK: - 共通部品
+
+/// 相対時刻の短い表記（「あと58分」「あと2時間」「あと2時間30分」）
+func relativeText(from now: Date, to target: Date) -> String {
+  let minutes = max(0, Int(target.timeIntervalSince(now) / 60))
+  if minutes < 60 { return "あと\(minutes)分" }
+  let h = minutes / 60
+  let m = minutes % 60
+  return m == 0 ? "あと\(h)時間" : "あと\(h)時間\(m)分"
+}
+
+/// 予定1行。開始・終了は36ptずつの2列で右端を揃え、終日・明日は
+/// 終了列の右端に置く。全行同じ大きさ・太さで、進行中は青のみ。
+struct ScheduleRowView: View {
+  var event: DashSnapshot.Event
+  var now: Date
+  var height: CGFloat = 22
+  var dimmed: Bool = false
+  var tomorrowLabel: Bool = false
+
+  private var ongoing: Bool { event.isOngoing(at: now) && !dimmed }
+
+  private var textColor: Color {
+    if ongoing { return DashColor.blue }
+    return dimmed ? DashColor.slate : DashColor.ink
+  }
+
+  var body: some View {
+    HStack(spacing: 4) {
+      // 開始列36 + 終了列36（右端揃え）
+      HStack(spacing: 2) {
+        if event.allDay {
+          Spacer(minLength: 0)
+          Text(tomorrowLabel ? "明日" : "終日")
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(textColor)
+            .frame(width: 74, alignment: .trailing)
+        } else if let start = event.startDate, let end = event.endDate {
+          Text(DashSnapshot.hhmm(start))
+            .frame(width: 36, alignment: .trailing)
+          Text("–")
+            .frame(width: 8, alignment: .center)
+          Text(DashSnapshot.hhmm(end))
+            .frame(width: 36, alignment: .trailing)
+        }
+      }
+      .font(.system(size: 11).monospacedDigit())
+      .foregroundStyle(textColor)
+      Text(event.title)
+        .font(.system(size: 12))
+        .foregroundStyle(textColor)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+      Spacer(minLength: 0)
+    }
+    .frame(height: height)
+  }
+}
+
+/// 明日ののぞき見出し（「明日 M/D(曜)」）
+struct TomorrowPeekHeading: View {
+  var date: Date
+
+  var body: some View {
+    HStack(spacing: 4) {
+      Text("明日 \(DashSnapshot.shortDateText(date))")
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(DashColor.slate)
+      Spacer(minLength: 0)
+    }
+    .frame(height: 16)
+  }
+}
+
+// MARK: - 小（次の予定を主役に）
 
 struct ScheduleSmallView: View {
   var snap: DashSnapshot
   var now: Date
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text("今日の予定")
-        .font(.caption.bold())
-        .foregroundStyle(.white.opacity(0.75))
-      if let next = snap.nextEvent(at: now), let start = next.startDate {
-        Text(DashSnapshot.hhmm(start))
-          .font(.system(size: 30, weight: .bold, design: .rounded))
-          .foregroundStyle(.white)
-        Text(next.title)
-          .font(.headline)
-          .foregroundStyle(.white)
-          .lineLimit(2)
-        if let location = next.location, !location.isEmpty {
-          Text(location)
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.75))
-            .lineLimit(1)
-        }
-        Spacer(minLength: 0)
-        CountdownText(event: next, now: now)
+    Group {
+      if snap.todayScheduleFinished(at: now) {
+        tomorrowBody
+      } else if let next = snap.nextEvent(at: now) {
+        nextBody(next)
       } else if let allDay = snap.allDayEvents.first {
-        Text("終日")
-          .font(.title3.bold())
-          .foregroundStyle(.white)
-        Text(allDay.title)
-          .font(.headline)
-          .foregroundStyle(.white)
-          .lineLimit(2)
-        Spacer(minLength: 0)
+        allDayBody(allDay)
       } else {
-        Spacer(minLength: 0)
-        Text("今日の予定は\nありません")
-          .font(.headline)
-          .foregroundStyle(.white)
-        Spacer(minLength: 0)
+        emptyBody
       }
     }
     .padding(12)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .widgetURL(URL(string: "musedash://calendar"))
   }
-}
 
-/// 次の予定までのカウントダウン（進行中は終了時刻）
-struct CountdownText: View {
-  var event: DashSnapshot.Event
-  var now: Date
-
-  var body: some View {
-    if let start = event.startDate, start > now {
+  private func nextBody(_ next: DashSnapshot.Event) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 4) {
-        Text("あと")
-          .font(.caption)
-        Text(start, style: .relative)
-          .font(.caption.bold())
+        if next.isOngoing(at: now) {
+          Circle()
+            .fill(DashColor.blue)
+            .frame(width: 7, height: 7)
+          Text("進行中")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(DashColor.blue)
+          Spacer(minLength: 4)
+          if let end = next.endDate {
+            Text("残り\(max(0, Int(end.timeIntervalSince(now) / 60)))分")
+              .font(.system(size: 11).monospacedDigit())
+              .foregroundStyle(DashColor.slate)
+          }
+        } else {
+          Text("次の予定")
+            .font(.system(size: 11))
+            .foregroundStyle(DashColor.slate)
+          Spacer(minLength: 4)
+          if let start = next.startDate {
+            Text(start.timeIntervalSince(now) <= 6 * 3600 ? relativeText(from: now, to: start) : "今日")
+              .font(.system(size: 11).monospacedDigit())
+              .foregroundStyle(DashColor.slate)
+          }
+        }
       }
-      .foregroundStyle(Color(red: 0.55, green: 0.75, blue: 1.0))
-    } else if let end = event.endDate {
-      Text("進行中 · \(DashSnapshot.hhmm(end))まで")
-        .font(.caption.bold())
-        .foregroundStyle(Color(red: 0.55, green: 0.75, blue: 1.0))
+      .frame(height: 16)
+      if let start = next.startDate, let end = next.endDate {
+        HStack(spacing: 2) {
+          Text(DashSnapshot.hhmm(start))
+            .foregroundStyle(next.isOngoing(at: now) ? DashColor.slate : DashColor.ink)
+          Text("–")
+            .foregroundStyle(DashColor.slate)
+          Text(DashSnapshot.hhmm(end))
+            .foregroundStyle(next.isOngoing(at: now) ? DashColor.blue : DashColor.ink)
+        }
+        .font(.system(size: 16, weight: .semibold).monospacedDigit())
+        .frame(height: 22, alignment: .leading)
+      }
+      Text(next.title)
+        .font(.system(size: 18, weight: .semibold))
+        .foregroundStyle(DashColor.ink)
+        .lineLimit(2)
+        .minimumScaleFactor(0.8)
+        .frame(height: 40, alignment: .leading)
+      Rectangle()
+        .fill(DashColor.slate.opacity(0.25))
+        .frame(height: 1)
+        .padding(.vertical, 4)
+      bottomRows
+      Spacer(minLength: 0)
     }
+  }
+
+  /// 下段2行（2件目の予定→終日。終日が無ければ3件目）
+  private var bottomRows: some View {
+    let timed = snap.upcomingTimedEvents(at: now)
+    var rows: [DashSnapshot.Event] = []
+    if timed.count > 1 { rows.append(timed[1]) }
+    if let allDay = snap.allDayEvents.first {
+      rows.append(allDay)
+    } else if timed.count > 2 {
+      rows.append(timed[2])
+    }
+    return VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(rows.prefix(2).enumerated()), id: \.offset) { _, event in
+        HStack(spacing: 6) {
+          Text(event.allDay ? "終日" : (event.startDate.map(DashSnapshot.hhmm) ?? ""))
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(DashColor.slate)
+            .frame(width: 38, alignment: .trailing)
+          Text(event.title)
+            .font(.system(size: 12))
+            .foregroundStyle(DashColor.ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+          Spacer(minLength: 0)
+        }
+        .frame(height: 17)
+      }
+    }
+    .frame(height: 40, alignment: .topLeading)
+  }
+
+  private func allDayBody(_ allDay: DashSnapshot.Event) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 4) {
+        Text("次の予定")
+          .font(.system(size: 11))
+          .foregroundStyle(DashColor.slate)
+        Spacer(minLength: 4)
+        Text("今日")
+          .font(.system(size: 11))
+          .foregroundStyle(DashColor.slate)
+      }
+      .frame(height: 16)
+      Text("終日")
+        .font(.system(size: 16, weight: .semibold))
+        .foregroundStyle(DashColor.ink)
+        .frame(height: 22, alignment: .leading)
+      Text(allDay.title)
+        .font(.system(size: 18, weight: .semibold))
+        .foregroundStyle(DashColor.ink)
+        .lineLimit(2)
+        .minimumScaleFactor(0.8)
+        .frame(height: 40, alignment: .leading)
+      Spacer(minLength: 0)
+    }
+  }
+
+  private var tomorrowBody: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 4) {
+        Text("明日の予定")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(DashColor.vermilion)
+        Spacer(minLength: 4)
+        Text(DashSnapshot.monthDayText(snap.tomorrowDate(at: now)))
+          .font(.system(size: 11).monospacedDigit())
+          .foregroundStyle(DashColor.slate)
+      }
+      .frame(height: 16)
+      if let first = snap.tomorrowRows.first {
+        if first.allDay {
+          Text("終日")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(DashColor.ink)
+            .frame(height: 22, alignment: .leading)
+        } else if let start = first.startDate, let end = first.endDate {
+          Text("\(DashSnapshot.hhmm(start))–\(DashSnapshot.hhmm(end))")
+            .font(.system(size: 16, weight: .semibold).monospacedDigit())
+            .foregroundStyle(DashColor.ink)
+            .frame(height: 22, alignment: .leading)
+        }
+        Text(first.title)
+          .font(.system(size: 18, weight: .semibold))
+          .foregroundStyle(DashColor.ink)
+          .lineLimit(2)
+          .minimumScaleFactor(0.8)
+          .frame(height: 40, alignment: .leading)
+        Rectangle()
+          .fill(DashColor.slate.opacity(0.25))
+          .frame(height: 1)
+          .padding(.vertical, 4)
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(Array(snap.tomorrowRows.dropFirst().prefix(2).enumerated()), id: \.offset) { _, event in
+            HStack(spacing: 6) {
+              Text(event.allDay ? "終日" : (event.startDate.map(DashSnapshot.hhmm) ?? ""))
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(DashColor.slate)
+                .frame(width: 38, alignment: .trailing)
+              Text(event.title)
+                .font(.system(size: 12))
+                .foregroundStyle(DashColor.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+              Spacer(minLength: 0)
+            }
+            .frame(height: 17)
+          }
+        }
+      } else {
+        Spacer(minLength: 0)
+        Text("予定はありません")
+          .font(.system(size: 13))
+          .foregroundStyle(DashColor.slate)
+      }
+      Spacer(minLength: 0)
+    }
+  }
+
+  private var emptyBody: some View {
+    VStack(spacing: 0) {
+      Spacer(minLength: 0)
+      Text("予定はありません")
+        .font(.system(size: 13))
+        .foregroundStyle(DashColor.slate)
+      Spacer(minLength: 0)
+    }
+    .frame(maxWidth: .infinity)
   }
 }
 
-// MARK: - 中（次の4件）
+// MARK: - 中
 
 struct ScheduleMediumView: View {
   var snap: DashSnapshot
   var now: Date
 
   var body: some View {
-    let rows = displayRows(limit: 4)
-    VStack(alignment: .leading, spacing: 3) {
-      HStack(spacing: 6) {
-        Text("今日の予定")
-          .font(.caption.bold())
-          .foregroundStyle(.white.opacity(0.8))
-        Spacer(minLength: 4)
-        Text(headerMeta)
-          .font(.caption2)
-          .foregroundStyle(.white.opacity(0.85))
-          .lineLimit(1)
-      }
-      .frame(height: 15)
-      if rows.isEmpty {
-        Spacer(minLength: 0)
-        Text("今日の予定はありません")
-          .font(.caption)
-          .foregroundStyle(.white.opacity(0.85))
-        Spacer(minLength: 0)
+    VStack(alignment: .leading, spacing: 0) {
+      header
+      if snap.todayScheduleFinished(at: now) {
+        tomorrowRowsBody
       } else {
-        VStack(alignment: .leading, spacing: 2) {
-          ForEach(Array(rows.enumerated()), id: \.offset) { _, event in
-            ScheduleRow(event: event, now: now)
-          }
-        }
-        Spacer(minLength: 0)
+        todayRowsBody
       }
-    }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 8)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .widgetURL(URL(string: "musedash://calendar"))
-  }
-
-  private var headerMeta: String {
-    let remaining = snap.remainingEvents(at: now).count
-    var cal = Calendar(identifier: .gregorian)
-    cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
-    let c = cal.dateComponents([.month, .day, .weekday], from: now)
-    let weekdays = ["日", "月", "火", "水", "木", "金", "土"]
-    let dow = weekdays[max(0, min(6, (c.weekday ?? 1) - 1))]
-    var text = "\(c.month ?? 0)/\(c.day ?? 0)（\(dow)）"
-    if remaining > 0 { text += " · あと\(remaining)件" }
-    return text
-  }
-
-  private func displayRows(limit: Int) -> [DashSnapshot.Event] {
-    let allDay = snap.allDayEvents
-    let timed = snap.upcomingTimedEvents(at: now)
-    return Array((allDay + timed).prefix(limit))
-  }
-}
-
-// MARK: - 大（残り全部）
-
-struct ScheduleLargeView: View {
-  var snap: DashSnapshot
-  var now: Date
-
-  var body: some View {
-    let rows = displayRows(limit: 10)
-    let total = snap.allDayEvents.count + snap.upcomingTimedEvents(at: now).count
-    VStack(alignment: .leading, spacing: 3) {
-      HStack(spacing: 6) {
-        Text("今日の予定")
-          .font(.caption.bold())
-          .foregroundStyle(.white.opacity(0.8))
-        Spacer(minLength: 4)
-        if total > 0 {
-          Text("あと\(total)件")
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.85))
-        }
-      }
-      .frame(height: 15)
-      if rows.isEmpty {
-        Spacer(minLength: 0)
-        Text("今日の予定はありません")
-          .font(.caption)
-          .foregroundStyle(.white.opacity(0.85))
-        Spacer(minLength: 0)
-      } else {
-        VStack(alignment: .leading, spacing: 2) {
-          ForEach(Array(rows.enumerated()), id: \.offset) { _, event in
-            ScheduleRow(event: event, now: now)
-          }
-        }
-        if total > rows.count {
-          Text("ほか \(total - rows.count)件")
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.6))
-        }
-        Spacer(minLength: 0)
-      }
-      if let next = snap.nextEvent(at: now), let start = next.startDate, start > now {
-        HStack(spacing: 4) {
-          Text("次は \(DashSnapshot.hhmm(start)) \(next.title)")
-            .font(.caption2)
-            .lineLimit(1)
-          Text(start, style: .relative)
-            .font(.caption2.bold())
-        }
-        .foregroundStyle(Color(red: 0.55, green: 0.75, blue: 1.0))
-      }
+      Spacer(minLength: 0)
     }
     .padding(12)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .widgetURL(URL(string: "musedash://calendar"))
   }
 
-  private func displayRows(limit: Int) -> [DashSnapshot.Event] {
-    Array((snap.allDayEvents + snap.upcomingTimedEvents(at: now)).prefix(limit))
+  private var header: some View {
+    HStack(spacing: 6) {
+      if snap.todayScheduleFinished(at: now) {
+        Text("明日の予定")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(DashColor.vermilion)
+        Spacer(minLength: 4)
+        Text(DashSnapshot.monthDayText(snap.tomorrowDate(at: now)))
+          .font(.system(size: 11.5).monospacedDigit())
+          .foregroundStyle(DashColor.slate)
+      } else {
+        Text("今日の予定")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(DashColor.ink)
+        Spacer(minLength: 4)
+        Text(DashSnapshot.monthDayText(now))
+          .font(.system(size: 11.5).monospacedDigit())
+          .foregroundStyle(DashColor.slate)
+      }
+    }
+    .frame(height: 20)
+  }
+
+  /// 今日の行（終日→時刻順）。余りは明日ののぞきで埋める（合計5行）
+  private var todayRowsBody: some View {
+    let todayRows = snap.allDayEvents + snap.upcomingTimedEvents(at: now)
+    let shownToday = Array(todayRows.prefix(5))
+    let peekCount = 5 - shownToday.count
+    let peek = Array(snap.tomorrowRows.prefix(max(0, peekCount)))
+    return VStack(alignment: .leading, spacing: 0) {
+      ForEach(Array(shownToday.enumerated()), id: \.offset) { _, event in
+        ScheduleRowView(event: event, now: now, height: 22)
+      }
+      if !peek.isEmpty {
+        TomorrowPeekHeading(date: snap.tomorrowDate(at: now))
+        ForEach(Array(peek.enumerated()), id: \.offset) { _, event in
+          ScheduleRowView(event: event, now: now, height: 22, dimmed: true)
+        }
+      }
+    }
+  }
+
+  private var tomorrowRowsBody: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if snap.tomorrowRows.isEmpty {
+        Text("予定はありません")
+          .font(.system(size: 13))
+          .foregroundStyle(DashColor.slate)
+          .frame(height: 22)
+      } else {
+        ForEach(Array(snap.tomorrowRows.prefix(5).enumerated()), id: \.offset) { _, event in
+          ScheduleRowView(event: event, now: now, height: 22)
+        }
+      }
+    }
   }
 }
 
-/// 予定1行（時刻・タイトル・場所）
-struct ScheduleRow: View {
-  var event: DashSnapshot.Event
+// MARK: - 大（行36pt・7行予算）
+
+struct ScheduleLargeView: View {
+  var snap: DashSnapshot
   var now: Date
 
   var body: some View {
-    HStack(spacing: 8) {
-      timeColumn
-        .frame(width: 86, alignment: .leading)
-      VStack(alignment: .leading, spacing: 0) {
-        Text(event.title)
-          .font(.caption)
-          .foregroundStyle(.white)
-          .lineLimit(1)
-        if let location = event.location, !location.isEmpty {
-          Text(location)
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.65))
-            .lineLimit(1)
+    VStack(alignment: .leading, spacing: 0) {
+      header
+      Spacer().frame(height: 8)
+      GlassCard {
+        VStack(alignment: .leading, spacing: 0) {
+          rowsBody
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(height: 298, alignment: .topLeading)
+      }
+      if snap.isStale(on: now) {
+        staleBand
       }
       Spacer(minLength: 0)
     }
-    .frame(height: 26)
+    .padding(12)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .widgetURL(URL(string: "musedash://calendar"))
   }
 
+  private var header: some View {
+    HStack(spacing: 6) {
+      if snap.todayScheduleFinished(at: now) {
+        Text("明日の予定")
+          .font(.system(size: 14, weight: .semibold))
+          .foregroundStyle(DashColor.vermilion)
+        Spacer(minLength: 4)
+        Text(DashSnapshot.monthDayText(snap.tomorrowDate(at: now)))
+          .font(.system(size: 11.5).monospacedDigit())
+          .foregroundStyle(DashColor.slate)
+      } else {
+        Text("今日の予定")
+          .font(.system(size: 14, weight: .semibold))
+          .foregroundStyle(DashColor.ink)
+        Spacer(minLength: 4)
+        Text(DashSnapshot.monthDayText(now))
+          .font(.system(size: 11.5).monospacedDigit())
+          .foregroundStyle(DashColor.slate)
+      }
+    }
+    .frame(height: 24)
+  }
+
+  /// 7行予算: 今日の行を優先し、余りを明日ののぞきで埋める。
+  /// 今日が8行以上ならのぞきは出さない。終日は最大3行。
   @ViewBuilder
-  private var timeColumn: some View {
-    if event.allDay {
-      Text("終日")
-        .font(.caption.bold())
-        .foregroundStyle(.white.opacity(0.85))
-    } else if isOngoing {
-      VStack(alignment: .leading, spacing: 0) {
-        Text("進行中")
-          .font(.caption2.bold())
-          .foregroundStyle(Color(red: 0.55, green: 0.75, blue: 1.0))
-        if let end = event.endDate {
-          Text("〜\(DashSnapshot.hhmm(end))")
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.75))
+  private var rowsBody: some View {
+    if snap.todayScheduleFinished(at: now) {
+      let rows = Array(snap.tomorrowRows.prefix(7))
+      if rows.isEmpty {
+        emptyText
+      } else {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, event in
+          ScheduleRowView(event: event, now: now, height: 36)
+        }
+        let peek = Array(snap.dayAfterRows.prefix(7 - rows.count))
+        if !peek.isEmpty {
+          TomorrowPeekHeading(date: snap.tomorrowDate(at: snap.tomorrowDate(at: now)))
+          ForEach(Array(peek.enumerated()), id: \.offset) { _, event in
+            ScheduleRowView(event: event, now: now, height: 36, dimmed: true)
+          }
         }
       }
-    } else if let start = event.startDate, let end = event.endDate {
-      Text("\(DashSnapshot.hhmm(start))–\(DashSnapshot.hhmm(end))")
-        .font(.caption.monospacedDigit())
-        .foregroundStyle(.white.opacity(0.9))
-        .lineLimit(1)
+    } else {
+      let allDay = Array(snap.allDayEvents.prefix(3))
+      let timed = snap.upcomingTimedEvents(at: now)
+      let todayRows = allDay + timed
+      let shown = Array(todayRows.prefix(7))
+      if shown.isEmpty {
+        emptyText
+      } else {
+        ForEach(Array(shown.enumerated()), id: \.offset) { _, event in
+          ScheduleRowView(event: event, now: now, height: 36)
+        }
+        if todayRows.count < 8 {
+          let peek = Array(snap.tomorrowRows.prefix(7 - shown.count))
+          if !peek.isEmpty {
+            TomorrowPeekHeading(date: snap.tomorrowDate(at: now))
+            ForEach(Array(peek.enumerated()), id: \.offset) { _, event in
+              ScheduleRowView(event: event, now: now, height: 36, dimmed: true)
+            }
+          }
+        }
+      }
     }
   }
 
-  private var isOngoing: Bool {
-    guard let start = event.startDate, let end = event.endDate else { return false }
-    return start <= now && now < end
+  private var emptyText: some View {
+    Text("予定はありません")
+      .font(.system(size: 13))
+      .foregroundStyle(DashColor.slate)
+      .frame(height: 36)
+  }
+
+  private var staleBand: some View {
+    HStack(spacing: 4) {
+      Image(systemName: "arrow.clockwise")
+        .font(.system(size: 10))
+      Text("最新に更新できていません \(DashSnapshot.hhmm(Date(timeIntervalSince1970: snap.updatedAtEpochMs / 1000)))時点")
+        .font(.system(size: 11).monospacedDigit())
+      Spacer(minLength: 0)
+    }
+    .foregroundStyle(DashColor.slate)
+    .frame(height: 22)
+    .padding(.top, 6)
   }
 }
 
@@ -370,21 +605,36 @@ struct ScheduleRectangularView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text("次の予定")
-        .font(.caption2.bold())
-        .widgetAccentable()
-      if let next = snap.nextEvent(at: now), let start = next.startDate {
-        Text("\(DashSnapshot.hhmm(start)) \(next.title)")
-          .font(.caption.bold())
+      if let next = snap.nextEvent(at: now), let start = next.startDate, let end = next.endDate {
+        HStack(spacing: 4) {
+          Text("\(DashSnapshot.hhmm(start))–\(DashSnapshot.hhmm(end))")
+            .font(.system(size: 12, weight: next.isOngoing(at: now) ? .bold : .regular).monospacedDigit())
+          Text(next.isOngoing(at: now) ? "進行中" : relativeText(from: now, to: start))
+            .font(.system(size: 11))
+        }
+        Text(next.title)
+          .font(.system(size: 12.5))
           .lineLimit(1)
-        CountdownText(event: next, now: now)
+        if let allDay = snap.allDayEvents.first {
+          Text("終日 \(allDay.title)")
+            .font(.system(size: 11))
+            .lineLimit(1)
+        }
       } else if let allDay = snap.allDayEvents.first {
-        Text("終日 \(allDay.title)")
-          .font(.caption.bold())
+        Text("終日")
+          .font(.system(size: 12, weight: .semibold))
+        Text(allDay.title)
+          .font(.system(size: 12.5))
+          .lineLimit(1)
+      } else if let tomorrow = snap.tomorrowRows.first, let start = tomorrow.startDate {
+        Text("明日 \(DashSnapshot.hhmm(start))")
+          .font(.system(size: 12, weight: .semibold).monospacedDigit())
+        Text(tomorrow.title)
+          .font(.system(size: 12.5))
           .lineLimit(1)
       } else {
-        Text("今日の予定はありません")
-          .font(.caption)
+        Text("予定はありません")
+          .font(.system(size: 12))
       }
     }
     .padding(6)
@@ -399,40 +649,23 @@ struct ScheduleCircularView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      Text("\(snap.remainingEvents(at: now).count)")
-        .font(.title3.bold())
-      Text("予定")
-        .font(.caption2)
-    }
-    .widgetURL(URL(string: "musedash://calendar"))
-  }
-}
-
-struct ScheduleStaleView: View {
-  @Environment(\.widgetFamily) private var family
-
-  var body: some View {
-    Group {
-      switch family {
-      case .accessoryInline:
-        Text("Muse Dash を開いて更新")
-      case .accessoryCircular:
-        Image(systemName: "arrow.clockwise")
-      default:
-        VStack(alignment: .leading, spacing: 4) {
-          Image(systemName: "calendar")
-            .font(.title3)
-          Text("アプリを開いて更新")
-            .font(.caption.bold())
-          Text("今日の予定を表示します")
-            .font(.caption2)
-            .opacity(0.75)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      if let next = snap.nextEvent(at: now), let start = next.startDate {
+        Text(DashSnapshot.hhmm(start))
+          .font(.system(size: 18, weight: .semibold).monospacedDigit())
+        Text(next.isOngoing(at: now) ? "終了" : "次")
+          .font(.system(size: 9))
+      } else if let tomorrow = snap.tomorrowRows.first, let start = tomorrow.startDate {
+        Text(DashSnapshot.hhmm(start))
+          .font(.system(size: 18, weight: .semibold).monospacedDigit())
+        Text("明日")
+          .font(.system(size: 9))
+      } else {
+        Image(systemName: "calendar")
+          .font(.system(size: 18))
+        Text("なし")
+          .font(.system(size: 9))
       }
     }
-    .foregroundStyle(.white)
     .widgetURL(URL(string: "musedash://calendar"))
   }
 }

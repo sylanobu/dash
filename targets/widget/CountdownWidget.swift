@@ -1,11 +1,11 @@
 import SwiftUI
 import WidgetKit
 
-// Phase 46: 試験カウントダウンウィジェット。
-// 試験名・試験日は設定「試験カウントダウン」からスナップショット経由で
-// 渡る（既定: 共テ体験受験 / 2027-01-17）。日数は表示日（JST）基準で
-// 計算し、深夜0時のタイムラインエントリで切り替わる。当日は「当日」、
-// 終了後は「終了」。タップでアプリのホームへ。
+// 試験カウントダウンウィジェット（Phase 48 で最終仕様 v2 へ全面改訂）。
+// 中は左116＋区切り28＋右170。右はタスク小の文法（見出し＋残り件数、
+// 白ボックス52、統計2行＋▶）。計測中で変わるのは右半分だけ。
+// あと1日の数字だけ朱、当日の「今日」は墨、終了後は「終了」を副色で。
+// 日数は表示日（JST）基準で計算し、深夜0時のエントリで切り替わる。
 
 struct DashCountdownWidget: Widget {
   var body: some WidgetConfiguration {
@@ -22,272 +22,384 @@ struct DashCountdownWidget: Widget {
       .systemMedium,
       .accessoryRectangular,
       .accessoryCircular,
+      .accessoryInline,
     ])
     .contentMarginsDisabled()
   }
 }
 
 struct CountdownWidgetView: View {
-  @Environment(\.widgetFamily) private var family
+  @Environment(\.widgetFamily) private var envFamily
   var entry: DashEntry
+  var familyOverride: WidgetFamily? = nil
+
+  private var family: WidgetFamily { familyOverride ?? envFamily }
 
   var body: some View {
     content
       .containerBackground(for: .widget) {
-        LinearGradient(
-          colors: [
-            Color(red: 0.05, green: 0.07, blue: 0.18),
-            Color(red: 0.10, green: 0.16, blue: 0.38),
-            Color(red: 0.04, green: 0.32, blue: 0.38),
-          ],
-          startPoint: .topLeading,
-          endPoint: .bottomTrailing
-        )
+        DashWidgetBackground()
       }
   }
 
-  private var examName: String {
-    entry.snapshot?.examNameValue ?? "共テ体験受験"
-  }
-
-  private var examDateISO: String {
-    entry.snapshot?.examDateValue ?? "2027-01-17"
-  }
-
-  private var days: Int {
-    if let snap = entry.snapshot {
-      return snap.examDaysRemaining(at: entry.date)
-    }
-    let today = DashSnapshot.jstDateString(entry.date)
-    guard let from = DashSnapshot.parseISODate(today),
-          let to = DashSnapshot.parseISODate(examDateISO) else {
-      return 0
-    }
-    return Int((to.timeIntervalSince1970 - from.timeIntervalSince1970) / 86400)
-  }
-
+  private var snap: DashSnapshot? { entry.snapshot }
   private var isStale: Bool {
-    guard let snap = entry.snapshot else { return true }
+    guard let snap else { return true }
     return snap.isStale(on: entry.date)
+  }
+  private var days: Int {
+    snap?.examDaysRemaining(at: entry.date) ?? 0
   }
 
   @ViewBuilder
   private var content: some View {
     switch family {
     case .systemMedium:
-      CountdownMediumView(
-        examName: examName,
-        examDateISO: examDateISO,
-        days: days,
-        snap: entry.snapshot,
-        stale: isStale
-      )
+      CountdownMediumView(snap: snap, now: entry.date, stale: isStale)
     case .accessoryRectangular:
-      CountdownRectangularView(
-        examName: examName,
-        days: days,
-        snap: entry.snapshot,
-        stale: isStale
-      )
+      CountdownRectangularView(snap: snap, now: entry.date, stale: isStale)
     case .accessoryCircular:
-      CountdownCircularView(days: days)
+      CountdownCircularView(days: days, stale: snap == nil)
+    case .accessoryInline:
+      Text(inlineText)
     default:
-      CountdownSmallView(
-        examName: examName,
-        examDateISO: examDateISO,
-        days: days,
-        snap: entry.snapshot,
-        stale: isStale
-      )
+      CountdownSmallView(snap: snap, now: entry.date, stale: isStale)
     }
+  }
+
+  private var inlineText: String {
+    guard let snap else { return "しずくを開いて更新" }
+    let head: String
+    if days > 0 {
+      head = "\(snap.examNameValue)まであと\(days)日"
+    } else if days == 0 {
+      head = "\(snap.examNameValue)は今日"
+    } else {
+      head = "\(snap.examNameValue)は終了"
+    }
+    if isStale { return head }
+    return "\(head)・残り\(snap.remainingCount)件"
   }
 }
 
-private func examDateText(_ iso: String) -> String {
-  guard let date = DashSnapshot.parseISODate(iso) else { return iso }
-  var cal = Calendar(identifier: .gregorian)
-  cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
-  let c = cal.dateComponents([.month, .day], from: date)
-  return "\(c.month ?? 0)月\(c.day ?? 0)日"
-}
-
-private func countdownHeadline(name: String, days: Int) -> String {
-  if days > 0 { return "\(name)まであと\(days)日" }
-  if days == 0 { return "\(name)は当日" }
-  return "\(name)は終了"
-}
-
-/// 大きな残り日数（あとN日 / 当日 / 終了）
-struct CountdownDaysText: View {
+/// 残り日数の大きな表示（あとN日／今日／終了）。
+/// あと1日の数字だけ朱、当日の「今日」は墨、終了は副色。
+struct CountdownDaysHero: View {
   var days: Int
-  var size: CGFloat
+  var numeralSize: CGFloat = 50
+  var atoAbove: Bool = true
 
   var body: some View {
     if days > 0 {
-      HStack(alignment: .firstTextBaseline, spacing: 2) {
-        Text("あと")
-          .font(.subheadline)
-          .foregroundStyle(.white.opacity(0.85))
-        Text("\(days)")
-          .font(.system(size: size, weight: .bold, design: .rounded))
-          .foregroundStyle(.white)
-        Text("日")
-          .font(.subheadline)
-          .foregroundStyle(.white.opacity(0.85))
+      VStack(spacing: 0) {
+        if atoAbove {
+          Text("あと")
+            .font(.system(size: 12))
+            .foregroundStyle(DashColor.slate)
+        }
+        HStack(alignment: .firstTextBaseline, spacing: 2) {
+          if !atoAbove {
+            Text("あと")
+              .font(.system(size: 13))
+              .foregroundStyle(DashColor.slate)
+          }
+          Text("\(days)")
+            .font(.system(size: numeralSize, weight: .semibold).monospacedDigit())
+            .foregroundStyle(days == 1 ? DashColor.vermilion : DashColor.ink)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+          Text("日")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(DashColor.ink)
+        }
       }
+    } else if days == 0 {
+      Text("今日")
+        .font(.system(size: 44, weight: .semibold))
+        .foregroundStyle(DashColor.ink)
     } else {
-      Text(days == 0 ? "当日" : "終了")
-        .font(.system(size: size, weight: .bold, design: .rounded))
-        .foregroundStyle(.white)
+      Text("終了")
+        .font(.system(size: 44, weight: .semibold))
+        .foregroundStyle(DashColor.slate)
     }
   }
 }
 
+// MARK: - 小（全て中央）
+
 struct CountdownSmallView: View {
-  var examName: String
-  var examDateISO: String
-  var days: Int
   var snap: DashSnapshot?
+  var now: Date
   var stale: Bool
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(examName)
-        .font(.caption.bold())
-        .foregroundStyle(.white.opacity(0.8))
-        .lineLimit(1)
-      CountdownDaysText(days: days, size: 38)
-      Text(examDateText(examDateISO))
-        .font(.caption)
-        .foregroundStyle(.white.opacity(0.75))
-      Spacer(minLength: 0)
-      if stale {
+    VStack(spacing: 0) {
+      if let snap {
+        examNameBlock(snap)
+          .frame(height: 26)
+        Text(snap.examDateText)
+          .font(.system(size: 12).monospacedDigit())
+          .foregroundStyle(DashColor.slate)
+          .frame(height: 14)
+        CountdownDaysHero(days: snap.examDaysRemaining(at: now), numeralSize: 44, atoAbove: false)
+          .frame(height: 50)
+        Spacer(minLength: 0)
+        if stale {
+          Text("アプリを開いて更新")
+            .font(.system(size: 11))
+            .foregroundStyle(DashColor.slate)
+            .frame(height: 28)
+        } else {
+          VStack(spacing: 1) {
+            statsRow(label: "残り", value: "\(snap.remainingCount)件")
+            if let actual = snap.actualText(at: now) {
+              statsRow(label: "実績", value: actual)
+            }
+          }
+          .frame(height: 28)
+        }
+      } else {
+        Spacer(minLength: 0)
         Text("アプリを開いて更新")
-          .font(.caption2)
-          .foregroundStyle(.white.opacity(0.75))
-      } else if let snap {
-        Text(
-          snap.remainingCount == 0
-            ? "今日のタスク完了"
-            : "今日の残り \(snap.remainingCount)件"
-        )
-        .font(.caption.bold())
-        .foregroundStyle(.white)
-        ProgressBar(progress: snap.progress)
+          .font(.system(size: 12))
+          .foregroundStyle(DashColor.slate)
+        Spacer(minLength: 0)
       }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .widgetURL(URL(string: "musedash://"))
+  }
+
+  private func examNameBlock(_ snap: DashSnapshot) -> some View {
+    let name = snap.examNameValue
+    return Group {
+      if name.count <= 9 {
+        Text(name)
+          .font(.system(size: 14, weight: .semibold))
+          .lineLimit(1)
+      } else if name.count <= 12 {
+        Text(name)
+          .font(.system(size: 14, weight: .semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+      } else {
+        Text(name)
+          .font(.system(size: 12, weight: .semibold))
+          .lineLimit(2)
+          .minimumScaleFactor(0.85)
+      }
+    }
+    .foregroundStyle(DashColor.ink)
+    .multilineTextAlignment(.center)
+  }
+
+  private func statsRow(label: String, value: String) -> some View {
+    HStack(spacing: 4) {
+      Text(label)
+        .font(.system(size: 10))
+        .foregroundStyle(DashColor.slate)
+      Text(value)
+        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+        .foregroundStyle(DashColor.ink)
+    }
+  }
+}
+
+// MARK: - 中（左116＋区切り28＋右170）
+
+struct CountdownMediumView: View {
+  var snap: DashSnapshot?
+  var now: Date
+  var stale: Bool
+
+  var body: some View {
+    HStack(spacing: 0) {
+      leftColumn
+        .frame(width: 116)
+      // 区切り帯28（線は中央、高さ68で中帯に合わせる）
+      ZStack {
+        Rectangle()
+          .fill(DashColor.slate.opacity(0.3))
+          .frame(width: 1, height: 68)
+      }
+      .frame(width: 28)
+      rightColumn
+        .frame(width: 170)
     }
     .padding(12)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .widgetURL(URL(string: "musedash://"))
   }
-}
 
-struct CountdownMediumView: View {
-  var examName: String
-  var examDateISO: String
-  var days: Int
-  var snap: DashSnapshot?
-  var stale: Bool
-
-  var body: some View {
-    HStack(alignment: .top, spacing: 10) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(examName)
-          .font(.caption.bold())
-          .foregroundStyle(.white.opacity(0.8))
-          .lineLimit(2)
-        CountdownDaysText(days: days, size: 34)
-        Text(examDateText(examDateISO))
-          .font(.caption)
-          .foregroundStyle(.white.opacity(0.75))
+  private var leftColumn: some View {
+    VStack(spacing: 0) {
+      if let snap {
+        Text(snap.examNameValue)
+          .font(.system(size: 14, weight: .semibold))
+          .foregroundStyle(snap.examDaysRemaining(at: now) < 0 ? DashColor.slate : DashColor.ink)
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+          .frame(height: 18)
+        Text(snap.examDateText)
+          .font(.system(size: 12).monospacedDigit())
+          .foregroundStyle(DashColor.slate)
+          .frame(height: 16)
         Spacer(minLength: 0)
-        if !stale, let snap {
-          ProgressBar(progress: snap.progress, height: 3)
-        }
+        CountdownDaysHero(days: snap.examDaysRemaining(at: now), numeralSize: 50, atoAbove: true)
+        Spacer(minLength: 0)
+      } else {
+        Spacer(minLength: 0)
+        Text("アプリを開いて更新")
+          .font(.system(size: 11))
+          .foregroundStyle(DashColor.slate)
+          .multilineTextAlignment(.center)
+        Spacer(minLength: 0)
       }
-      .frame(width: 112, alignment: .leading)
+    }
+    .frame(maxHeight: .infinity)
+  }
 
-      Rectangle()
-        .fill(.white.opacity(0.18))
-        .frame(width: 1)
-        .frame(maxHeight: .infinity)
-
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 6) {
-          Text("今日のタスク")
-            .font(.caption.bold())
-            .foregroundStyle(.white.opacity(0.8))
-          Spacer(minLength: 4)
-          if !stale, let snap {
-            Text(
-              snap.remainingCount == 0
-                ? "すべて完了"
-                : "残り \(snap.remainingCount)件"
-            )
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.85))
-          }
-        }
-        .frame(height: 15)
-        if stale {
-          Text("アプリを開いて更新")
-            .font(.caption)
-            .foregroundStyle(.white.opacity(0.8))
-            .padding(.top, 6)
-        } else if let snap {
-          if snap.tasks.isEmpty {
-            Text("タスクはありません")
-              .font(.caption)
-              .foregroundStyle(.white.opacity(0.8))
-              .padding(.top, 6)
-          } else if snap.remainingCount == 0 {
-            Label("すべて終わりました", systemImage: "checkmark.circle.fill")
-              .font(.subheadline.bold())
-              .foregroundStyle(.white)
-              .padding(.top, 6)
-          } else {
-            ForEach(Array(snap.remainingTasks.prefix(4).enumerated()), id: \.offset) { _, task in
-              TaskRow(snap: snap, task: task)
-            }
-            if snap.remainingCount > 4 {
-              Text("ほか \(snap.remainingCount - 4)件")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.6))
-            }
-          }
-        }
+  /// 右170pt: タスク小の文法（見出し＋残り件数、白ボックス52、統計2行＋▶）
+  @ViewBuilder
+  private var rightColumn: some View {
+    if let snap, !stale {
+      if snap.timer.isActive {
+        rightRunning(snap)
+      } else {
+        rightNormal(snap)
+      }
+    } else {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("今日のタスク")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(DashColor.ink)
+        Text("アプリを開いて更新")
+          .font(.system(size: 11))
+          .foregroundStyle(DashColor.slate)
         Spacer(minLength: 0)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .padding(10)
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    .widgetURL(URL(string: "musedash://"))
+  }
+
+  private func rightHeader(_ snap: DashSnapshot) -> some View {
+    HStack(spacing: 4) {
+      if snap.timer.isActive {
+        LiveDot(paused: snap.timer.isPaused)
+        Text("計測中")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(DashColor.ink)
+      } else {
+        Text("今日のタスク")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(DashColor.ink)
+      }
+      Spacer(minLength: 4)
+      Text("残り\(snap.remainingCount)件")
+        .font(.system(size: 14, weight: .semibold).monospacedDigit())
+        .foregroundStyle(DashColor.ink)
+    }
+    .frame(height: 16)
+  }
+
+  private func rightNormal(_ snap: DashSnapshot) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      rightHeader(snap)
+      Spacer(minLength: 0)
+      if snap.tasks.isEmpty {
+        Text("タスクはありません")
+          .font(.system(size: 12))
+          .foregroundStyle(DashColor.slate)
+        Spacer(minLength: 0)
+      } else if snap.remainingCount == 0 {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("今日の実績")
+            .font(.system(size: 11))
+            .foregroundStyle(DashColor.slate)
+          if let actual = snap.actualText(at: now) {
+            Text(actual)
+              .font(.system(size: 30, weight: .semibold).monospacedDigit())
+              .foregroundStyle(DashColor.ink)
+          }
+          Text("\(snap.doneCountValue)件完了")
+            .font(.system(size: 11.5))
+            .foregroundStyle(DashColor.slate)
+        }
+        Spacer(minLength: 0)
+      } else if let next = snap.remainingTasks.first {
+        GlassCard {
+          HStack(spacing: 2) {
+            Button(intent: ToggleTaskIntent(taskID: next.id ?? "", done: true)) {
+              SquareCheckBox()
+            }
+            .buttonStyle(.plain)
+            .disabled(next.id == nil)
+            .accessibilityLabel("タスクを完了する")
+            TwoLineTitle(material: next.materialText, content: next.title, overdue: next.isOverdue)
+            Spacer(minLength: 0)
+          }
+          .padding(.horizontal, 6)
+          .frame(height: 52)
+        }
+        Spacer(minLength: 0)
+        HStack(alignment: .bottom, spacing: 4) {
+          StatsTwoLines(snap: snap, now: now)
+          Spacer(minLength: 0)
+          TaskTimerControl(snap: snap, task: next, size: 32)
+        }
+        .frame(height: 38, alignment: .bottom)
+      }
+    }
+  }
+
+  private func rightRunning(_ snap: DashSnapshot) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      rightHeader(snap)
+      Spacer().frame(height: 6)
+      TwoLineTitle(material: snap.timer.materialText, content: snap.timer.contentText)
+        .frame(height: 32, alignment: .topLeading)
+      Spacer().frame(height: 4)
+      ElapsedLiveText(timer: snap.timer, size: 30)
+        .frame(height: 36, alignment: .leading)
+      Spacer(minLength: 0)
+      HStack(alignment: .bottom, spacing: 4) {
+        StatsTwoLines(snap: snap, now: now)
+        Spacer(minLength: 0)
+        TimerControlPair(timer: snap.timer, size: 32)
+      }
+      .frame(height: 30, alignment: .bottom)
+    }
   }
 }
 
+// MARK: - ロック画面
+
 struct CountdownRectangularView: View {
-  var examName: String
-  var days: Int
   var snap: DashSnapshot?
+  var now: Date
   var stale: Bool
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Text(countdownHeadline(name: examName, days: days))
-        .font(.caption.bold())
-        .widgetAccentable()
-        .lineLimit(1)
-      if stale {
+    VStack(alignment: .leading, spacing: 2) {
+      if let snap {
+        Text(snap.examNameValue)
+          .font(.system(size: 12, weight: .semibold))
+          .widgetAccentable()
+          .lineLimit(1)
+        Text(snap.examCountdownText(at: now))
+          .font(.system(size: 13, weight: .bold).monospacedDigit())
+        if stale {
+          Text("アプリを開いて更新")
+            .font(.system(size: 11))
+        } else {
+          Text(snap.statsLine(at: now))
+            .font(.system(size: 11).monospacedDigit())
+            .lineLimit(1)
+        }
+      } else {
         Text("アプリを開いて更新")
-          .font(.caption)
-      } else if let snap {
-        Text(
-          snap.remainingCount == 0
-            ? "今日のタスク完了"
-            : "今日の残り \(snap.remainingCount)件"
-        )
-        .font(.caption)
+          .font(.system(size: 12))
       }
     }
     .padding(6)
@@ -298,17 +410,23 @@ struct CountdownRectangularView: View {
 
 struct CountdownCircularView: View {
   var days: Int
+  var stale: Bool = false
 
   var body: some View {
     VStack(spacing: 0) {
-      if days > 0 {
+      if stale {
+        Image(systemName: "arrow.clockwise")
+          .font(.system(size: 18))
+      } else if days > 0 {
         Text("\(days)")
-          .font(.system(size: 22, weight: .bold, design: .rounded))
+          .font(.system(size: 24, weight: .bold).monospacedDigit())
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
         Text("日")
-          .font(.caption2)
+          .font(.system(size: 10))
       } else {
-        Text(days == 0 ? "当日" : "終了")
-          .font(.caption.bold())
+        Text(days == 0 ? "今日" : "終了")
+          .font(.system(size: 14, weight: .bold))
       }
     }
     .widgetURL(URL(string: "musedash://"))

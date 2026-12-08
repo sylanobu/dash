@@ -15,9 +15,14 @@ import {
   DashData,
   DashTask,
   MonthResponse,
-  fetchData,
-  fetchMonth,
 } from '../lib/api';
+import {
+  CachedFetch,
+  fetchDataWithCache,
+  fetchMonthWithCache,
+  loadMonthCache,
+} from '../lib/dataCache';
+import { offlineNoticeText } from '../lib/dataCachePlan';
 import { MutationOutcome, runMutation } from '../lib/offlineQueue';
 import { useAuth } from '../lib/AuthContext';
 import {
@@ -85,8 +90,11 @@ export default function KadaiScreen() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [monthErr, setMonthErr] = useState('');
+  // Phase 47: キャッシュ表示中の取得時刻（案内用）。月と /api/data で別々に持つ
+  const [monthCachedAt, setMonthCachedAt] = useState<number | null>(null);
+  const [dataCachedAt, setDataCachedAt] = useState<number | null>(null);
   const monthInflightRef = useRef(
-    new Map<string, Promise<MonthResponse>>()
+    new Map<string, Promise<CachedFetch<MonthResponse>>>()
   );
   const [toast, flash] = useFlash();
   const [addOpen, setAddOpen] = useState(false);
@@ -110,10 +118,17 @@ export default function KadaiScreen() {
 
   const loadData = useCallback(async (): Promise<boolean> => {
     try {
-      const d = await fetchData();
-      setData(d);
+      const r = await fetchDataWithCache();
+      if (r.fromCache) {
+        // 表示中の楽観表示は古いキャッシュで巻き戻さない
+        setData((prev) => prev ?? r.data);
+        setDataCachedAt(r.cachedAt);
+        return false;
+      }
+      setData(r.data);
       // 計測中セッションは単一ストアへ同期する（画面ごとの古い複製を参照しない）
-      syncOpenRecord(d.openRecord);
+      syncOpenRecord(r.data.openRecord);
+      setDataCachedAt(null);
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) await signOut();
@@ -123,10 +138,10 @@ export default function KadaiScreen() {
 
   /** 同じ月の取得を1本にまとめる（再同期と月表示 effect の二重取得防止） */
   const fetchMonthOnce = useCallback(
-    (targetYm: string): Promise<MonthResponse> => {
+    (targetYm: string): Promise<CachedFetch<MonthResponse>> => {
       const existing = monthInflightRef.current.get(targetYm);
       if (existing) return existing;
-      const run = fetchMonth(targetYm).finally(() => {
+      const run = fetchMonthWithCache(targetYm).finally(() => {
         if (monthInflightRef.current.get(targetYm) === run) {
           monthInflightRef.current.delete(targetYm);
         }
@@ -156,19 +171,27 @@ export default function KadaiScreen() {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setLoading(true);
       setMonthErr('');
-      fetchMonthOnce(ym)
-        .then((j) => {
-          if (alive) {
-            setCache((c) => ({ ...c, [ym]: j }));
-            setLoading(false);
-          }
-        })
-        .catch((e) => {
+      (async () => {
+        // Phase 47: まずキャッシュを出してから取り直す（オフライン起動対策）
+        const c = await loadMonthCache(ym);
+        if (alive && c) {
+          setCache((prev) => (prev[ym] ? prev : { ...prev, [ym]: c.payload }));
+          setMonthCachedAt(c.savedAt);
+        }
+        try {
+          const r = await fetchMonthOnce(ym);
           if (!alive) return;
-          setLoading(false);
+          setCache((prev) => ({ ...prev, [ym]: r.data }));
+          setMonthCachedAt(r.fromCache ? r.cachedAt : null);
+          if (!r.fromCache) setMonthErr('');
+        } catch (e) {
+          if (!alive) return;
           if (e instanceof ApiError && e.status === 401) void signOut();
-          else setMonthErr('タスクを読み込めませんでした');
-        });
+          else if (!c) setMonthErr('タスクを読み込めませんでした');
+        } finally {
+          if (alive) setLoading(false);
+        }
+      })();
     }
     return () => {
       alive = false;
@@ -178,10 +201,11 @@ export default function KadaiScreen() {
   const reloadMonth = useCallback(async (): Promise<boolean> => {
     const [monthResult, dataOk] = await Promise.all([
       fetchMonthOnce(ym)
-        .then((j) => {
-          setCache((c) => ({ ...c, [ym]: j }));
-          setMonthErr('');
-          return true;
+        .then((r) => {
+          setCache((c) => ({ ...c, [ym]: r.data }));
+          setMonthCachedAt(r.fromCache ? r.cachedAt : null);
+          if (!r.fromCache) setMonthErr('');
+          return !r.fromCache;
         })
         .catch((e) => {
           if (e instanceof ApiError && e.status === 401) void signOut();
@@ -210,16 +234,23 @@ export default function KadaiScreen() {
         if (payload.data) {
           setData(payload.data);
           syncOpenRecord(payload.data.openRecord);
+          setDataCachedAt(null);
         } else {
           jobs.push(loadData());
         }
-        if (!nextCache[ym]) {
+        if (nextCache[ym]) {
+          setMonthCachedAt(null);
+        } else {
           setLoading(true);
           jobs.push(
             fetchMonthOnce(ym)
-              .then((j) => {
-                setCache((c) => ({ ...c, [ym]: j }));
-                return true;
+              .then((r) => {
+                setCache((c) => ({ ...c, [ym]: r.data }));
+                setMonthCachedAt(r.fromCache ? r.cachedAt : null);
+                if (!r.fromCache) setMonthErr('');
+                // Phase 47: キャッシュ表示は再同期の失敗として扱う
+                // （表示は保ちつつ失敗トーストを出す）
+                return !r.fromCache;
               })
               .catch((e) => {
                 if (e instanceof ApiError && e.status === 401) {
@@ -628,6 +659,18 @@ export default function KadaiScreen() {
           </Pressable>
         </View>
 
+        {/* Phase 47: キャッシュ表示中の案内（オフライン起動など） */}
+        {(monthCachedAt ?? dataCachedAt) != null && (
+          <View style={styles.offlineNotice}>
+            <Text style={styles.offlineNoticeText}>
+              {offlineNoticeText((monthCachedAt ?? dataCachedAt) as number, today)}
+            </Text>
+            <Pressable onPress={() => void requestResync('all')} hitSlop={8}>
+              <Text style={styles.offlineRetry}>再読み込み</Text>
+            </Pressable>
+          </View>
+        )}
+
         <View style={{ marginTop: 8 }}>
           <MonthGrid
             ym={ym}
@@ -1008,4 +1051,30 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   flexRow: { flexDirection: 'row', gap: 10 },
+  // Phase 47: キャッシュ表示中の案内帯
+  offlineNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 4,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.hair,
+    backgroundColor: 'rgba(255,255,255,0.55)',
+  },
+  offlineNoticeText: {
+    fontFamily: FONT,
+    fontSize: 12.5,
+    color: C.slate,
+    flex: 1,
+    lineHeight: 18,
+  },
+  offlineRetry: {
+    fontFamily: FONT,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: C.blue,
+  },
 });

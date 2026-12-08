@@ -10,7 +10,7 @@ import Foundation
 
 struct AddTaskIntent: AppIntent {
   static var title: LocalizedStringResource = "課題を追加する"
-  static var description = IntentDescription("Muse Dash に課題を追加します")
+  static var description = IntentDescription("しずくに課題を追加します")
   static var openAppWhenRun: Bool = false
 
   @Parameter(title: "課題名", requestValueDialog: IntentDialog("課題名を教えてください"))

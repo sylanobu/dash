@@ -3,162 +3,149 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
-// 学習タイマーの Live Activity（Phase 45 + Phase 46）。
-// ロック画面と Dynamic Island に出す「計測中」の面で、通知センターの
-// 通知ではない。経過時間は timerInterval テキストが自動更新する。
-// サーバープッシュ更新・プッシュ開始は使わない（無料 Personal Team では
-// aps-environment 権限に署名できないため。開始・更新・終了はすべて
-// 端末内ローカル）。一時停止中は静的な経過表示＋「一時停止中」。
-// Phase 46: 教材名・大きな経過時間・残り件数と進捗・操作ボタンを明示。
+// 学習タイマーの Live Activity（Phase 48 で最終仕様 v2 へ全面改訂）。
+// ロック画面は明るい地（#EDF1F5）、●＋「教材│内容」1行、経過34pt左下、
+// ❚❚■ 40pt右下。統計は出さない。■は記録終了のみ（完了ボタンなし）。
+// 一時停止中は経過を灰色で凍結し ▶■ と「一時停止中」を青で出す。
+// Dynamic Island 展開は黒地でロック画面を再現（カメラ帯の下）。
+// サーバープッシュは使わない（無料 Personal Team の制約）。
 
 struct TimerLiveActivityWidget: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: TimerActivityAttributes.self) { context in
-      TimerLockScreenView(materialName: context.attributes.materialName, state: context.state)
-        .padding()
-        .activityBackgroundTint(Color(red: 0.06, green: 0.09, blue: 0.24))
-        .activitySystemActionForegroundColor(.white)
+      TimerLockScreenView(
+        materialName: context.attributes.materialName,
+        taskName: context.attributes.taskName,
+        state: context.state
+      )
+      .padding(14)
+      .activityBackgroundTint(DashColor.ground)
+      .activitySystemActionForegroundColor(DashColor.ink)
     } dynamicIsland: { context in
       DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
-          Label(context.attributes.materialName, systemImage: "timer")
-            .font(.caption.bold())
-            .lineLimit(1)
+          HStack(spacing: 6) {
+            LiveDot(paused: context.state.isPaused)
+            OneLineTitle(
+              material: context.attributes.taskName == nil ? "" : context.attributes.materialName,
+              content: context.attributes.taskName ?? context.attributes.materialName,
+              size: 15,
+              weight: .semibold,
+              color: .white
+            )
+          }
         }
         DynamicIslandExpandedRegion(.trailing) {
           ElapsedText(state: context.state)
-            .font(.caption.bold())
-            .monospacedDigit()
+            .font(.system(size: 15, weight: .semibold).monospacedDigit())
+            .foregroundStyle(context.state.isPaused ? Color.gray : Color.white)
         }
         DynamicIslandExpandedRegion(.bottom) {
           TimerExpandedBottomView(state: context.state)
         }
       } compactLeading: {
-        Image(systemName: "timer")
-          .foregroundStyle(Color(red: 0.55, green: 0.7, blue: 1.0))
+        if context.state.isPaused {
+          Image(systemName: "pause.fill")
+            .font(.system(size: 12))
+            .foregroundStyle(.gray)
+        } else {
+          LiveDot(paused: false, size: 8)
+        }
       } compactTrailing: {
         ElapsedText(state: context.state)
-          .font(.caption2)
-          .monospacedDigit()
+          .font(.system(size: 13).monospacedDigit())
+          .foregroundStyle(context.state.isPaused ? Color.gray : Color.white)
       } minimal: {
-        ElapsedText(state: context.state)
-          .font(.caption2)
-          .monospacedDigit()
+        MinimalElapsedText(state: context.state)
+          .font(.system(size: 11).monospacedDigit())
+          .foregroundStyle(context.state.isPaused ? Color.gray : Color.white)
       }
       .widgetURL(URL(string: "musedash://"))
-      .keylineTint(Color(red: 0.23, green: 0.36, blue: 1.0))
+      .keylineTint(DashColor.blue)
     }
   }
 }
-
 
 /// ロック画面の Live Activity 表示（プレビュー描画用に独立させた実体）
 struct TimerLockScreenView: View {
   var materialName: String
-  var state: TimerActivityAttributes.ContentState
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(alignment: .top, spacing: 10) {
-        Image(systemName: "timer")
-          .font(.title3)
-          .foregroundStyle(Color(red: 0.55, green: 0.7, blue: 1.0))
-        VStack(alignment: .leading, spacing: 2) {
-          Text(materialName)
-            .font(.headline)
-            .lineLimit(1)
-          Text(metaText(state))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-        }
-        Spacer(minLength: 8)
-        VStack(alignment: .trailing, spacing: 2) {
-          ElapsedText(state: state)
-            .font(.title2.bold())
-            .monospacedDigit()
-          if state.isPaused {
-            Text("一時停止中")
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-          }
-        }
-      }
-      ActivityButtons(state: state)
-    }
-  }
-}
-
-/// Dynamic Island 展開時の下段（メタ＋ボタン）
-struct TimerExpandedBottomView: View {
+  var taskName: String? = nil
   var state: TimerActivityAttributes.ContentState
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 8) {
-        Text(metaText(state))
-          .font(.caption2)
-          .lineLimit(1)
+      HStack(spacing: 6) {
+        LiveDot(paused: state.isPaused, size: 9)
+        OneLineTitle(
+          material: taskName == nil ? "" : materialName,
+          content: taskName ?? materialName,
+          size: 15,
+          weight: .semibold
+        )
         Spacer(minLength: 4)
         if state.isPaused {
           Text("一時停止中")
-            .font(.caption2)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(DashColor.blue)
         }
       }
-      ActivityButtons(state: state)
+      HStack(alignment: .bottom, spacing: 8) {
+        ElapsedText(state: state)
+          .font(.system(size: 34, weight: .semibold).monospacedDigit())
+          .foregroundStyle(state.isPaused ? DashColor.faint : DashColor.ink)
+        Spacer(minLength: 0)
+        ActivityButtons(state: state, size: 40)
+      }
     }
   }
 }
 
-func metaText(_ state: TimerActivityAttributes.ContentState) -> String {
-  "残り \(state.remainingCount)件 · 進捗 \(Int(state.progress * 100))%"
-}
-
-/// Live Activity の操作ボタン
-/// （計測中: 一時停止・終了・完了して停止／一時停止中: 再開・終了・完了して停止）
-struct ActivityButtons: View {
+/// Dynamic Island 展開時の下段（黒地版の経過＋ボタン）
+struct TimerExpandedBottomView: View {
   var state: TimerActivityAttributes.ContentState
 
   var body: some View {
-    HStack(spacing: 6) {
+    HStack(alignment: .bottom, spacing: 8) {
+      ElapsedText(state: state)
+        .font(.system(size: 28, weight: .semibold).monospacedDigit())
+        .foregroundStyle(state.isPaused ? Color.gray : Color.white)
       if state.isPaused {
-        Button(intent: ResumeTimerIntent()) {
-          Label("再開", systemImage: "play.fill")
-            .font(.caption2.bold())
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(Color(red: 0.23, green: 0.36, blue: 1.0)))
-        }
-        .buttonStyle(.plain)
-      } else {
-        Button(intent: PauseTimerIntent()) {
-          Label("一時停止", systemImage: "pause.fill")
-            .font(.caption2.bold())
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(.white.opacity(0.18)))
-        }
-        .buttonStyle(.plain)
-      }
-      Button(intent: StopTimerIntent()) {
-        Label("終了", systemImage: "stop.fill")
-          .font(.caption2.bold())
-          .padding(.horizontal, 10)
-          .padding(.vertical, 7)
-          .background(Capsule().fill(.white.opacity(0.18)))
-      }
-      .buttonStyle(.plain)
-      if state.taskId != nil {
-        Button(intent: CompleteCurrentTaskIntent()) {
-          Label("完了して停止", systemImage: "checkmark")
-            .font(.caption2.bold())
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(Color(red: 0.23, green: 0.36, blue: 1.0)))
-        }
-        .buttonStyle(.plain)
+        Text("一時停止中")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(DashColor.blue)
       }
       Spacer(minLength: 0)
+      ActivityButtons(state: state, size: 36, onDark: true)
+    }
+  }
+}
+
+/// Live Activity の操作ボタン（❚❚■ / 一時停止中は▶■。完了ボタンは置かない）
+struct ActivityButtons: View {
+  var state: TimerActivityAttributes.ContentState
+  var size: CGFloat = 40
+  var onDark: Bool = false
+
+  var body: some View {
+    HStack(spacing: 4) {
+      if state.isPaused {
+        Button(intent: ResumeTimerIntent()) {
+          MarkButton(mark: .play, size: size, onDark: onDark)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("タイマーを再開する")
+      } else {
+        Button(intent: PauseTimerIntent()) {
+          MarkButton(mark: .pause, size: size, onDark: onDark)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("タイマーを一時停止する")
+      }
+      Button(intent: StopTimerIntent()) {
+        MarkButton(mark: .stop, size: size, onDark: onDark)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("タイマーを終了する")
     }
   }
 }
@@ -174,6 +161,28 @@ struct ElapsedText: View {
         timerInterval: state.effectiveStart...state.effectiveStart.addingTimeInterval(12 * 3600),
         countsDown: false
       )
+    }
+  }
+}
+
+/// ミニマル表示用（1時間以上は秒を落とす）
+struct MinimalElapsedText: View {
+  var state: TimerActivityAttributes.ContentState
+
+  var body: some View {
+    if state.isPaused {
+      Text(formatElapsedCompact(state.accumulatedSeconds))
+    } else {
+      // 経過が1時間を超えたら H:MM になるよう、開始からの実経過で切り替える
+      let elapsed = Date().timeIntervalSince(state.effectiveStart)
+      if elapsed >= 3600 {
+        Text(formatElapsedCompact(elapsed))
+      } else {
+        Text(
+          timerInterval: state.effectiveStart...state.effectiveStart.addingTimeInterval(3600),
+          countsDown: false
+        )
+      }
     }
   }
 }

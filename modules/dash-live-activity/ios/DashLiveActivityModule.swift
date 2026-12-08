@@ -60,14 +60,15 @@ public class DashLiveActivityModule: Module {
       remainingCount: Int,
       doneMinutes: Int,
       totalMinutes: Int,
-      taskId: String
+      taskId: String,
+      taskName: String
     ) -> String? in
       guard ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
       // 重複防止: 既存のタイマー Activity はすべて終了してから開始する
       for activity in Activity<TimerActivityAttributes>.activities {
         await activity.end(nil, dismissalPolicy: .immediate)
       }
-      let attributes = TimerActivityAttributes(materialName: materialName)
+      let attributes = TimerActivityAttributes(materialName: materialName, taskName: taskName.isEmpty ? nil : taskName)
       let state = TimerActivityAttributes.ContentState(
         isPaused: false,
         startEpochMs: startEpochMs,
