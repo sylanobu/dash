@@ -31,6 +31,13 @@ jobs:
             -destination "id=$UDID" \
             TEST_RUNNER_PREVIEW_EXPORT_DIR="$PWD/preview-pngs"
 
+      - name: Collect previews from simulator
+        if: always()
+        run: |
+          mkdir -p preview/preview-pngs
+          find "$HOME/Library/Developer/CoreSimulator/Devices" -path "*/Documents/previews/*.png" -exec cp {} preview/preview-pngs/ \; 2>/dev/null || true
+          echo "Collected:"; ls -la preview/preview-pngs || true
+
       - name: Upload previews
         uses: actions/upload-artifact@v4
         with:
