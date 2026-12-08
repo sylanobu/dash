@@ -457,11 +457,12 @@ struct ScheduleMediumView: View {
           .foregroundStyle(DashColor.slate)
       }
     }
-    .frame(height: 20)
+    .frame(height: 16)
   }
 
   /// 今日の行（終日→時刻順）をガラスカードに入れる。余りは
-  /// 「明日」ラベル行＋明日の行で埋める（合計5行、行22pt・上寄せ）
+  /// 「明日」ラベル行＋明日の行で埋める（合計5行、行22pt・上寄せ。
+  /// 見出し16＋間隔2＋カード116＝内側134ptに収める）
   private var todayRowsBody: some View {
     let todayRows = snap.allDayEvents + snap.upcomingTimedEvents(at: now)
     let shownToday = Array(todayRows.prefix(5))
@@ -480,9 +481,9 @@ struct ScheduleMediumView: View {
         }
       }
       .padding(.horizontal, 10)
-      .padding(.vertical, 4)
+      .padding(.vertical, 3)
     }
-    .padding(.top, 6)
+    .padding(.top, 2)
   }
 
   private var tomorrowRowsBody: some View {
@@ -500,9 +501,9 @@ struct ScheduleMediumView: View {
         }
       }
       .padding(.horizontal, 10)
-      .padding(.vertical, 4)
+      .padding(.vertical, 3)
     }
-    .padding(.top, 6)
+    .padding(.top, 2)
   }
 }
 
@@ -515,14 +516,14 @@ struct ScheduleLargeView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       header
-      Spacer().frame(height: 8)
+      Spacer().frame(height: snap.isStale(on: now) ? 2 : 8)
       GlassCard {
         VStack(alignment: .leading, spacing: 0) {
           rowsBody
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .frame(height: 298, alignment: .topLeading)
+        .frame(height: 276, alignment: .topLeading)
       }
       if snap.isStale(on: now) {
         staleBand

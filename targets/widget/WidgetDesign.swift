@@ -94,9 +94,10 @@ struct SquareCheckBox: View {
   }
 }
 
-/// マークのみのボタン（▶ ❚❚ ■）。塗り円は使わず記号だけを描く
-/// （2026-12-09 本人決定）。▶は青、❚❚■は墨色（黒地では白）。
-/// size はタップ領域の基準寸法で、記号はその中で適度な大きさにする。
+/// マークのみのボタン（▶ ❚❚ ■）。基本形どおり塗り円で描く:
+/// ▶は青円に白い三角、❚❚■は墨円に白い記号（黒地では白円に墨記号）。
+/// size は円の直径＝仕様のボタン寸法（行▶24／小・カウントダウン▶32／
+/// 中計測中❚❚■42／小計測中32／大タイマー帯44／LA40）。
 struct MarkButton: View {
   enum Mark {
     case play, pause, stop
@@ -115,20 +116,31 @@ struct MarkButton: View {
   var hitHeight: CGFloat = 44
   /// タップ判定の幅（小ウィジェット等、幅が足りない場所では見た目幅に寄せる）
   var hitWidth: CGFloat = 44
-  /// 黒地（Dynamic Island 展開）では記号を白にする
+  /// 黒地（Dynamic Island 展開）では白円に墨記号にする
   var onDark: Bool = false
 
   var body: some View {
-    Image(systemName: mark.systemName)
-      .font(.system(size: size * 0.62, weight: .semibold))
-      .foregroundStyle(symbolColor)
-      .frame(width: max(hitWidth, size), height: max(size, hitHeight))
-      .contentShape(Rectangle())
+    ZStack {
+      Circle()
+        .fill(circleColor)
+        .frame(width: size, height: size)
+      Image(systemName: mark.systemName)
+        .font(.system(size: size * (mark == .play ? 0.40 : 0.36), weight: .semibold))
+        .foregroundStyle(glyphColor)
+        .offset(x: mark == .play ? size * 0.03 : 0)
+    }
+    .frame(width: max(hitWidth, size), height: max(size, hitHeight))
+    .contentShape(Rectangle())
   }
 
-  private var symbolColor: Color {
+  private var circleColor: Color {
     if mark == .play { return DashColor.blue }
     return onDark ? Color.white : DashColor.ink
+  }
+
+  private var glyphColor: Color {
+    if mark == .play { return Color.white }
+    return onDark ? DashColor.ink : Color.white
   }
 }
 
