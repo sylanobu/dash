@@ -142,11 +142,11 @@ final class RenderTests: XCTestCase {
 
   private var sampleEvents: [DashSnapshot.Event] {
     [
-      event("書道展", -60, 600, allDay: true),
-      event("東進 飛翔 第1回", -30, 60, location: "東進ハイスクール"),
-      event("書道部", 120, 240, location: "書道室"),
-      event("歯医者", 300, 345),
-      event("友達と通話", 480, 540),
+      event("書道展", startOffsetMin: -60, endOffsetMin: 600, allDay: true),
+      event("東進 飛翔 第1回", startOffsetMin: -30, endOffsetMin: 60, location: "東進ハイスクール"),
+      event("書道部", startOffsetMin: 120, endOffsetMin: 240, location: "書道室"),
+      event("歯医者", startOffsetMin: 300, endOffsetMin: 345),
+      event("友達と通話", startOffsetMin: 480, endOffsetMin: 540),
     ]
   }
 

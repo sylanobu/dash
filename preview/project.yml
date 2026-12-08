@@ -32,6 +32,7 @@ targets:
       - ../targets/widget/AppGroupResolver.swift
       - ../targets/widget/TasksWidget.swift
       - ../targets/widget/ScheduleWidget.swift
+      - ../targets/widget/CountdownWidget.swift
       - ../targets/widget/TimerLiveActivity.swift
       - ../targets/widget/TimerActivityAttributes.swift
       - ../targets/widget/WidgetIntents.swift
