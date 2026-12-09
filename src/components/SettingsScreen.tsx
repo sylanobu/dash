@@ -167,7 +167,9 @@ export default function SettingsScreen() {
       flash(
         r.permission === 'unavailable'
           ? 'この環境では端末カレンダー連携は使えません'
-          : 'カレンダーの許可が必要です。iOS の設定から許可してください'
+          : r.permission === 'writeOnly'
+            ? 'カレンダーのフルアクセスが必要です。iOS の設定 → しずく → カレンダーで「フルアクセス」に変更してください'
+            : 'カレンダーの許可が必要です。iOS の設定から許可してください'
       );
       return;
     }
@@ -440,8 +442,10 @@ export default function SettingsScreen() {
               ? 'この環境（Web / Expo Go）では使えません。アプリ版で、iPhone のカレンダーを直接読み書きできます。'
               : calSource.source === 'eventkit'
                 ? '現在、iPhone のカレンダー（EventKit）で予定を読み書きしています。オフラインでも予定の編集ができます。'
-                : eventKitOn && calSource.permission === 'denied'
-                  ? 'カレンダーの許可がないため、サーバー経由（CalDAV）で読み書きしています。iOS の設定から許可すると切り替わります。'
+                : eventKitOn && calSource.permission === 'writeOnly'
+                  ? 'カレンダーのフルアクセスが必要です。今は「追加のみ」許可のため、サーバー経由（CalDAV）で読み書きしています。iOS の設定 → しずく → カレンダーで「フルアクセス」に変更してください。'
+                  : eventKitOn && calSource.permission === 'denied'
+                    ? 'カレンダーの許可がないため、サーバー経由（CalDAV）で読み書きしています。iOS の設定から許可すると切り替わります。'
                   : '現在、サーバー経由（CalDAV）で予定を読み書きしています。オンにすると iPhone のカレンダーを直接使うようになります。'}
           </Text>
         </View>

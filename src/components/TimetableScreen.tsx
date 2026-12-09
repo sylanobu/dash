@@ -32,7 +32,8 @@ import {
   CalEvent,
   CalResponse,
 } from '../lib/api';
-import { calUpdate } from '../lib/calendarApi';
+import { calUpdate, queuedFlashText } from '../lib/calendarApi';
+import { errorReason } from '../lib/errors';
 import {
   ensureCalWeek,
   getCalData,
@@ -464,9 +465,9 @@ export default function TimetableScreen({
           ev,
           localEvents: [moved],
         });
-        if (outcome === 'queued') {
+        if (outcome.status === 'queued') {
           // Phase 44: 未送信。楽観表示と台帳を維持する
-          flash('オフラインのため、接続が戻ったら送信します');
+          flash(queuedFlashText(outcome));
           return;
         }
         flash('予定を移動しました');
@@ -481,12 +482,7 @@ export default function TimetableScreen({
           delete n[key];
           return n;
         });
-        flash(
-          '移動に失敗しました' +
-            (e instanceof Error && e.message
-              ? `（${e.message.slice(0, 80)}）`
-              : '')
-        );
+        flash('移動に失敗しました' + errorReason(e));
       }
     },
     [flash, load]

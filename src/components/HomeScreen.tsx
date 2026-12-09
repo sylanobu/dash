@@ -25,6 +25,7 @@ import {
 import { fetchDataWithCache, loadDataCache } from '../lib/dataCache';
 import { offlineNoticeText } from '../lib/dataCachePlan';
 import { runMutation } from '../lib/offlineQueue';
+import { errorReason } from '../lib/errors';
 import { PILL_SPRING } from '../lib/anim';
 import { useAuth } from '../lib/AuthContext';
 import {
@@ -367,8 +368,8 @@ export default function HomeScreen() {
             },
           });
         }
-      } catch {
-        flash('保存に失敗しました。もう一度お試しください');
+      } catch (e) {
+        flash('保存に失敗しました' + errorReason(e));
         load();
       }
     },
@@ -670,8 +671,8 @@ export default function HomeScreen() {
             return;
           }
           load();
-        } catch {
-          flash('保存に失敗しました');
+        } catch (e) {
+          flash('保存に失敗しました' + errorReason(e));
           load();
         }
       })();

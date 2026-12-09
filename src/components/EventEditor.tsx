@@ -6,7 +6,14 @@ import {
   formFromEvent,
   payloadFromForm,
 } from '../lib/api';
-import { calAdd, calCopy, calDelete, calUpdate } from '../lib/calendarApi';
+import {
+  calAdd,
+  calCopy,
+  calDelete,
+  calUpdate,
+  queuedFlashText,
+} from '../lib/calendarApi';
+import { errorReason } from '../lib/errors';
 import { CalWritePayload } from '../lib/eventKitMap';
 import { addDays, fmtDurMin } from '../lib/date';
 import { tempHref, toIsoLocal } from '../lib/lifeBlocks';
@@ -62,9 +69,7 @@ function durMinutes(f: EventForm): number {
 }
 
 /** 楽観表示用: フォームのペイロードから画面表示用の一時イベントを作る */
-function errReason(e: unknown): string {
-  return e instanceof Error && e.message ? `（${e.message.slice(0, 80)}）` : '';
-}
+const errReason = errorReason;
 
 function localEventFromPayload(
   p: ReturnType<typeof payloadFromForm>,
@@ -511,12 +516,12 @@ function EventAddForm({
     setBusy(true);
     try {
       // Web 版と同じく、選んだ日付ごとに順に呼ぶ（Phase 44: 経路振り分け＋キュー）
-      let queued = false;
+      let queuedText = '';
       for (const p of payloads) {
         const r = await calAdd(p as unknown as CalWritePayload);
-        if (r === 'queued') queued = true;
+        if (r.status === 'queued') queuedText = queuedFlashText(r);
       }
-      onDone(queued ? 'オフラインのため、接続が戻ったら送信します' : msg);
+      onDone(queuedText || msg);
     } catch (e) {
       setErr('追加に失敗しました' + errReason(e));
     }
@@ -647,14 +652,20 @@ function EventEditForm({
         notes: p.notes,
         alarmMin: p.alarmMin,
         ...(scope === 'series'
+          ? { rrule: p.rrule, allDay: p.allDay }
+          : { allDay: ev.allDay }),
+        // 単発の種類変更でも即時描画と台帳照合が新カレンダーで合うよう、
+        // カレンダー系フィールドは occurrence 以外すべてフォーム値にする
+        ...(scope !== 'occurrence'
           ? {
-              rrule: p.rrule,
-              allDay: p.allDay,
               calendar: f.calendarName,
               calendarHref:
                 (body.calendarHref as string | undefined) ?? ev.calendarHref,
+              color:
+                calendars.find((c) => c.name === f.calendarName)?.color ??
+                ev.color,
             }
-          : { allDay: ev.allDay }),
+          : {}),
       };
       onRequestSave({
         kind: 'edit',
@@ -670,9 +681,7 @@ function EventEditForm({
     try {
       const r = await calUpdate(body as unknown as CalWritePayload, { ev });
       onDone(
-        r === 'queued'
-          ? 'オフラインのため、接続が戻ったら送信します'
-          : '予定を変更しました'
+        r.status === 'queued' ? queuedFlashText(r) : '予定を変更しました'
       );
     } catch (e) {
       setErr('保存に失敗しました' + errReason(e));
@@ -694,9 +703,7 @@ function EventEditForm({
     try {
       const r = await calCopy(ev);
       onDone(
-        r === 'queued'
-          ? 'オフラインのため、接続が戻ったら送信します'
-          : '予定をコピーしました'
+        r.status === 'queued' ? queuedFlashText(r) : '予定をコピーしました'
       );
     } catch (e) {
       setErr('コピーに失敗しました' + errReason(e));
@@ -717,9 +724,7 @@ function EventEditForm({
     try {
       const r = await calDelete({ href: ev.href, scope, occStart }, { ev });
       onDone(
-        r === 'queued'
-          ? 'オフラインのため、接続が戻ったら送信します'
-          : '予定を削除しました'
+        r.status === 'queued' ? queuedFlashText(r) : '予定を削除しました'
       );
     } catch (e) {
       setErr('削除に失敗しました' + errReason(e));

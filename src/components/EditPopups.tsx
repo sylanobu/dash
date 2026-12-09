@@ -6,6 +6,7 @@ import {
   taskLabel,
 } from '../lib/api';
 import { runMutation } from '../lib/offlineQueue';
+import { errorReason } from '../lib/errors';
 import { C, FONT } from '../lib/theme';
 import { DateField, Fld, Input, Popup, TimeField } from './fields';
 import { SubjectChips } from './SubjectChips';
@@ -306,8 +307,8 @@ function RecordEditForm({
           ? 'オフラインのため、接続が戻ったら送信します'
           : '記録を保存しました'
       );
-    } catch {
-      onDone('保存に失敗しました');
+    } catch (e) {
+      onDone('保存に失敗しました' + errorReason(e));
     }
     setBusy(false);
   };
@@ -328,8 +329,8 @@ function RecordEditForm({
           ? 'オフラインのため、接続が戻ったら送信します'
           : '記録を削除しました'
       );
-    } catch {
-      onDone('保存に失敗しました');
+    } catch (e) {
+      onDone('保存に失敗しました' + errorReason(e));
     }
     setBusy(false);
   };

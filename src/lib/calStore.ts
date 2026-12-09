@@ -182,7 +182,11 @@ function sameCalContent(a: CalEvent, b: CalEvent): boolean {
   return (
     a.title === b.title &&
     a.start.slice(0, 16) === b.start.slice(0, 16) &&
-    a.end.slice(0, 16) === b.end.slice(0, 16) &&
+    // 終日予定の終了は経路で正規化が揺れる（当日末 / 翌日0時）ため日付で比べる
+    (a.allDay && b.allDay
+      ? a.end.slice(0, 10) === b.end.slice(0, 10) ||
+        Math.abs(Date.parse(a.end) - Date.parse(b.end)) <= 86400000
+      : a.end.slice(0, 16) === b.end.slice(0, 16)) &&
     a.allDay === b.allDay &&
     (a.location || '') === (b.location || '') &&
     (a.url || '') === (b.url || '') &&
@@ -205,7 +209,9 @@ interface PendingDelete {
   at: number;
 }
 
-const PENDING_TTL_MS = 120000;
+// サーバー側キャッシュの遅れ（最大でも数分）より長く楽観表示を守る。
+// サーバーが追いついた時点で確定して外れるため、長めでも実害はない
+const PENDING_TTL_MS = 300000;
 let pendingSeq = 0;
 const pendingUpserts: PendingUpsert[] = [];
 const pendingDeletes: PendingDelete[] = [];

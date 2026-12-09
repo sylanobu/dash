@@ -29,6 +29,7 @@ import {
   fetchRecordSheet,
 } from '../lib/api';
 import { runMutation } from '../lib/offlineQueue';
+import { errorReason } from '../lib/errors';
 import { useAuth } from '../lib/AuthContext';
 import {
   addDays,
@@ -396,7 +397,7 @@ export default function RecordSheetExport({
         await signOut();
         return;
       }
-      setSaveErr('保存に失敗しました');
+      setSaveErr('保存に失敗しました' + errorReason(e));
     } finally {
       setSaving(false);
     }

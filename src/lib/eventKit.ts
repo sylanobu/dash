@@ -47,12 +47,31 @@ function calModule(): CalendarModule | null {
   return modCache;
 }
 
+/**
+ * フルアクセスかどうかを実地に確かめる。
+ * iOS 17+ の「追加のみ（writeOnly）」許可でも granted は true になるが、
+ * expo-calendar の読み取り・更新はフルアクセス必須で例外になる。
+ * granted だけ見て連携オンにすると「表示はキャッシュ、保存は全部失敗」
+ * になるため、空の listEvents でガードを通るか確認する。
+ */
+async function probeFullAccess(m: CalendarModule): Promise<boolean> {
+  try {
+    const now = new Date();
+    await m.listEvents([], now, now);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function getEventKitPermission(): Promise<EventKitPermission> {
   const m = calModule();
   if (!m) return 'unavailable';
   try {
     const r = await m.getCalendarPermissions();
-    if (r.granted) return 'granted';
+    if (r.granted) {
+      return (await probeFullAccess(m)) ? 'granted' : 'writeOnly';
+    }
     return r.status === 'denied' ? 'denied' : 'undetermined';
   } catch {
     return 'unavailable';
@@ -64,7 +83,9 @@ export async function requestEventKitPermission(): Promise<EventKitPermission> {
   if (!m) return 'unavailable';
   try {
     const r = await m.requestCalendarPermissions();
-    if (r.granted) return 'granted';
+    if (r.granted) {
+      return (await probeFullAccess(m)) ? 'granted' : 'writeOnly';
+    }
     return r.status === 'denied' ? 'denied' : 'undetermined';
   } catch {
     return 'unavailable';
@@ -115,12 +136,25 @@ export async function fetchEventKitCalendar(
 
 // ---------- 対象回（occurrence）の解決 ----------
 
+/** 日時文字列同士を「瞬間」として比べる（表記ゆれ・秒以下の差を吸収） */
+function sameInstant(a: string | Date | null | undefined, b: string): boolean {
+  if (a == null) return false;
+  const am = a instanceof Date ? a.getTime() : parseAppDateTime(a).getTime();
+  const bm = parseAppDateTime(b).getTime();
+  return Number.isFinite(am) && Number.isFinite(bm) && am === bm;
+}
+
 function occurrenceMatches(obj: EkEvent, ev: CalEvent): boolean {
-  const occ = obj.originalStartDate
-    ? toJstIso(obj.originalStartDate as string)
-    : null;
-  if (ev.recId) return occ === ev.recId;
-  return toJstIso(obj.startDate as string) === ev.start;
+  if (ev.recId) {
+    // 元の回開始が一致すれば正。切り離し回など originalStartDate が
+    // 取れない/ずれる場合は、現在の開始が一致すれば同じ回とみなす
+    // （同一シリーズで開始が重なる回は存在しないため安全）。
+    return (
+      sameInstant(obj.originalStartDate as string | undefined, ev.recId) ||
+      sameInstant(obj.startDate as string, ev.start)
+    );
+  }
+  return sameInstant(obj.startDate as string, ev.start);
 }
 
 async function resolveOccurrence(ev: CalEvent): Promise<EkEvent> {
@@ -164,11 +198,13 @@ async function resolveOccurrence(ev: CalEvent): Promise<EkEvent> {
     new Date(center.getTime() + 2 * 24 * 3600 * 1000)
   );
   const found = events.find((e) => {
-    const occ = e.originalStartDate
-      ? toJstIso(e.originalStartDate as string)
-      : null;
-    if (ev.recId) return occ === ev.recId && e.calendarId === ekIdOf(ev.calendarHref);
-    return e.id === id;
+    if (e.id !== id) return false;
+    if (!ev.recId) return true;
+    // カレンダーは移動直後など食い違いうるので条件に入れない
+    return (
+      sameInstant(e.originalStartDate as string | undefined, ev.recId) ||
+      sameInstant(e.startDate as string, ev.start)
+    );
   });
   if (found) return found;
   throw new Error('対象の予定が見つかりませんでした');
@@ -348,10 +384,18 @@ export async function eventKitUpdate(
 }
 
 /**
- * 保存後の読み戻し検証。EventKit 側で無言に効いていない場合を
- * 「成功」として素通ししないため、対象回を新規走査で引き直し、
- * タイトル・開始・終了・カレンダーがペイロードと一致するか確かめる。
- * 一致すれば occurrenceCache も新しいオブジェクトへ差し替える。
+ * 保存後の読み戻し検証。
+ *
+ * 旧実装はタイトル・開始・終了・カレンダー・recId の完全一致を要求して
+ * いたが、シリーズ時刻変更では回開始（occurrenceDate）自体がずれる、
+ * 切り離し回では originalStartDate の扱いが変わる等、EventKit の
+ * 正規化で一致しないケースがあり、保存が成功していても失敗扱いに
+ * なってロールバックされていた（連携オンで全変更が失敗する原因）。
+ *
+ * 新方針: update() が例外なく終われば原則成功。読み戻しで
+ * 「対象回が旧値のまま残っている」ことが確認できた場合だけ本当の
+ * 失敗として throw する。見つからない場合は成功として扱い、
+ * 呼び出し側の再取得で画面を整合させる。
  */
 async function verifyUpdated(
   target: CalEvent,
@@ -360,36 +404,97 @@ async function verifyUpdated(
 ): Promise<void> {
   const m = calModule();
   if (!m) return;
-  const calendars = await m.getCalendars(m.EntityTypes.EVENT);
-  const center = parseAppDateTime(payload.start);
-  const events = await m.listEvents(
-    calendars.map((c) => c.id),
-    new Date(center.getTime() - 2 * 24 * 3600 * 1000),
-    new Date(center.getTime() + 2 * 24 * 3600 * 1000)
-  );
-  const wantStart = toJstIso(parseAppDateTime(payload.start)).slice(0, 16);
-  const wantEnd = toJstIso(parseAppDateTime(payload.end)).slice(0, 16);
-  const found = events.find((e) => {
-    if (e.title !== payload.title) return false;
-    if (toJstIso(e.startDate as string).slice(0, 16) !== wantStart) return false;
-    if (toJstIso(e.endDate as string).slice(0, 16) !== wantEnd) return false;
-    if (wantCalId && e.calendarId !== wantCalId) return false;
-    // 繰り返しの回は元の回開始（recId）が一致するものだけを正とする
-    if (target.recId) {
-      const occ = e.originalStartDate
-        ? toJstIso(e.originalStartDate as string)
-        : null;
-      if (occ !== target.recId) return false;
-    }
-    return true;
-  });
-  if (!found) {
-    throw new Error('保存が反映されませんでした（読み戻しで不一致）');
+  const targetId = ekIdOf(target.href);
+  const wantStartMs = parseAppDateTime(payload.start).getTime();
+  const wantEndMs = parseAppDateTime(payload.end).getTime();
+  const oldStartMs = parseAppDateTime(target.start).getTime();
+  const minuteEq = (a: number, b: number) =>
+    Math.floor(a / 60000) === Math.floor(b / 60000);
+
+  const scan = async (): Promise<EkEvent[]> => {
+    const calendars = await m.getCalendars(m.EntityTypes.EVENT);
+    const centers = [wantStartMs, oldStartMs];
+    const from = new Date(Math.min(...centers) - 2 * 24 * 3600 * 1000);
+    const to = new Date(Math.max(...centers) + 2 * 24 * 3600 * 1000);
+    return m.listEvents(
+      calendars.map((c) => c.id),
+      from,
+      to
+    ) as Promise<EkEvent[]>;
+  };
+
+  const judge = (
+    events: EkEvent[]
+  ): { ok?: EkEvent; stale?: EkEvent } => {
+    // 成功候補: 同一シリーズ（または切り離しで id が変わった回）で
+    // 新しい開始・タイトル・カレンダーが揃っているもの
+    const ok = events.find((e) => {
+      const startMs = parseAppDateTime(e.startDate as string).getTime();
+      if (!minuteEq(startMs, wantStartMs)) return false;
+      if (e.title !== payload.title) return false;
+      if (wantCalId && e.calendarId !== wantCalId) return false;
+      if (e.id === targetId) return true;
+      // 切り離し回は id が変わる。元の回開始が一致すれば同一回
+      if (
+        target.recId &&
+        sameInstant(e.originalStartDate as string | undefined, target.recId)
+      ) {
+        return true;
+      }
+      // シリーズ分割（futureEvents）では新しいシリーズに新しい id が
+      // 付く。開始・終了・タイトルが揃った繰り返し予定は成功とみなす
+      if (payload.scope === 'series' && e.recurrenceRule) {
+        const endMs = parseAppDateTime(e.endDate as string).getTime();
+        return minuteEq(endMs, wantEndMs);
+      }
+      return false;
+    });
+    if (ok) return { ok };
+    // 旧値のまま残っている対象回（本当に効いていない証拠）
+    const stale = events.find((e) => {
+      if (e.id !== targetId) return false;
+      const isTargetOcc = target.recId
+        ? sameInstant(e.originalStartDate as string | undefined, target.recId) ||
+          sameInstant(e.startDate as string, target.start)
+        : true;
+      if (!isTargetOcc) return false;
+      const startMs = parseAppDateTime(e.startDate as string).getTime();
+      const endMs = parseAppDateTime(e.endDate as string).getTime();
+      const unchangedTime =
+        minuteEq(startMs, oldStartMs) && !minuteEq(startMs, wantStartMs);
+      const unchangedTitle =
+        e.title === target.title && e.title !== payload.title;
+      const unchangedEnd =
+        !minuteEq(endMs, wantEndMs) && minuteEq(startMs, wantStartMs);
+      const unchangedCal = !!wantCalId && e.calendarId !== wantCalId;
+      return unchangedTime || unchangedTitle || unchangedEnd || unchangedCal;
+    });
+    return { stale };
+  };
+
+  let result = judge(await scan());
+  if (!result.ok && result.stale) {
+    // iCloud 同期の遅れで一瞬古く見えることがあるため、一度だけ待って再確認
+    await new Promise((r) => setTimeout(r, 500));
+    result = judge(await scan());
   }
-  const key = target.recId
-    ? `${EK_PREFIX}${found.id}|${target.recId}`
-    : `${EK_PREFIX}${found.id}`;
-  occurrenceCache.set(key, found);
+  if (result.ok) {
+    const found = result.ok;
+    const occKey = found.originalStartDate
+      ? toJstIso(found.originalStartDate as string)
+      : null;
+    const key =
+      target.recId || occKey
+        ? `${EK_PREFIX}${found.id}|${occKey || target.recId}`
+        : `${EK_PREFIX}${found.id}`;
+    occurrenceCache.set(key, found);
+    return;
+  }
+  if (result.stale) {
+    throw new Error('保存が反映されませんでした');
+  }
+  // 対象が走査範囲に見つからない（遠くへ移動した等）: 保存自体は
+  // 成功しているため、再取得に委ねる
 }
 
 export async function eventKitDelete(

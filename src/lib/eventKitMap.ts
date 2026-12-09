@@ -18,6 +18,8 @@ export const EK_PREFIX = 'ek:';
 
 export type EventKitPermission =
   | 'granted'
+  /** iOS 17+ の「追加のみ」許可。読み取り・編集ができないため連携には使えない */
+  | 'writeOnly'
   | 'denied'
   | 'undetermined'
   | 'unavailable';

@@ -24,6 +24,7 @@ import {
 } from '../lib/dataCache';
 import { offlineNoticeText } from '../lib/dataCachePlan';
 import { MutationOutcome, runMutation } from '../lib/offlineQueue';
+import { errorReason } from '../lib/errors';
 import { useAuth } from '../lib/AuthContext';
 import {
   WEEK,
@@ -332,8 +333,8 @@ export default function KadaiScreen() {
             },
           });
         }
-      } catch {
-        flash('保存に失敗しました');
+      } catch (e) {
+        flash('保存に失敗しました' + errorReason(e));
         reloadMonth();
       }
     },

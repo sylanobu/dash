@@ -138,13 +138,40 @@ function setIdMap(tempId: string, realId: string): void {
 
 // ---------- エラー分類 ----------
 
-/** 後で再送すれば直る見込みのある失敗か（ネットワーク断・5xx・429） */
+/** 再送可能な失敗でも、これだけ続いたら恒久失敗として次へ進む上限 */
+export const MAX_QUEUE_ATTEMPTS = 3;
+
+/**
+ * 後で再送すれば直る見込みのある失敗か（ネットワーク断・5xx・429）。
+ * ApiError でない例外はネットワーク断の可能性を残して再送対象にするが、
+ * 試行回数の上限（MAX_QUEUE_ATTEMPTS）で恒久失敗に切り替わり、
+ * 先頭の1件がキュー全体を塞ぎ続けることはない。
+ */
 export function isQueueableError(e: unknown): boolean {
   if (e instanceof api.ApiError) {
     return e.status >= 500 || e.status === 429;
   }
-  // fetch のネットワークエラー等（ApiError でないもの）は再送対象
   return true;
+}
+
+export type QueuedReasonKind = 'network' | 'server' | 'blocked';
+
+export interface QueuedReason {
+  kind: QueuedReasonKind;
+  /** 表示用の補足（HTTP ステータス等） */
+  detail?: string;
+}
+
+/** キューに残った理由を、直近の失敗内容から分類する */
+function queuedReasonOf(item: QueuedMutation): QueuedReason {
+  if (item.attempts === 0) {
+    // 自分はまだ試行されておらず、先行項目に塞がれている
+    return { kind: 'blocked' };
+  }
+  if (item.lastStatus != null) {
+    return { kind: 'server', detail: `HTTP ${item.lastStatus}` };
+  }
+  return { kind: 'network' };
 }
 
 function isNotFound(e: unknown): boolean {
@@ -402,11 +429,14 @@ export function flushQueue(): Promise<FlushResult> {
         item.attempts++;
         item.lastError = errorMessage(e);
         item.lastStatus = e instanceof api.ApiError ? e.status : undefined;
-        if (isQueueableError(e)) {
+        if (isQueueableError(e) && item.attempts < MAX_QUEUE_ATTEMPTS) {
+          // 一時的な失敗として順序を守って止まる（次の flush で再送）
           persist();
           emit();
           break;
         }
+        // 恒久失敗、または再送可能な失敗が上限まで続いた場合:
+        // 失敗として確定し、後続を塞がないよう次へ進む
         item.status = 'failed';
         failed++;
         persist();
@@ -428,7 +458,7 @@ export function flushQueue(): Promise<FlushResult> {
 
 export type MutationOutcome<T> =
   | { status: 'done'; value: T }
-  | { status: 'queued' };
+  | { status: 'queued'; queuedReason: QueuedReason };
 
 /**
  * 書き込みをキュー経由で実行する。
@@ -457,7 +487,12 @@ export async function runMutation<T = unknown>(
     }
     throw new Error(current.lastError || '送信に失敗しました');
   }
-  return { status: 'queued' };
+  return {
+    status: 'queued',
+    queuedReason: current
+      ? queuedReasonOf(current)
+      : { kind: 'network' as const },
+  };
 }
 
 /** 失敗した項目を再送対象に戻して送信する */
