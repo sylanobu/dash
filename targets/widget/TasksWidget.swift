@@ -205,11 +205,15 @@ struct SmallView: View {
   }
 
   /// 全完了（小）: 実績ブロックを上段に固定し、実績と件数は横並び1段。
-  /// リストはその下で重ならない配置（2行＋フェード）。
+  /// リストはその下で重ならない配置（2行＋フェード）。行間は4pt
+  /// （2026-12-09 ラウンド5: タスクごとに少し余白を、本人指示）。
   /// 内訳: 見出し16＋間隔6＋実績48（ラベル13＋数字35）＋間隔4＋リスト56＝130
+  /// リスト56の内訳: 行20＋行間4＋行20＋行間4＋3行目の溶ける部分8
   private var allDoneBody: some View {
     let completed = snap.recentCompletedList
-    let listHeight: CGFloat = completed.count > 2 ? 56 : CGFloat(completed.count) * 20
+    let listHeight: CGFloat = completed.count > 2
+      ? 56
+      : max(0, CGFloat(completed.count) * 24 - 4)
     return VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 0) {
         Text("今日の実績")
@@ -234,7 +238,7 @@ struct SmallView: View {
       }
       .frame(height: 48, alignment: .topLeading)
       Spacer().frame(height: 4)
-      DissolvingList(rows: completed, rowHeight: 20, maxRows: 3, visibleHeight: listHeight) { item in
+      DissolvingList(rows: completed, rowHeight: 20, rowSpacing: 4, maxRows: 3, visibleHeight: listHeight) { item in
         CompletedRow(item: item, showElapsed: false)
       }
       .frame(height: 56, alignment: completed.count > 2 ? .topLeading : .center)

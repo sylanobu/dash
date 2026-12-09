@@ -546,21 +546,27 @@ func dissolveGradient(total: CGFloat, fadeStart: CGFloat) -> LinearGradient {
 struct DissolvingList<Row: View>: View {
   var rows: [DashSnapshot.RecentCompleted]
   var rowHeight: CGFloat = 26
+  /// 行間の余白（pt）。0 なら従来通り詰める
+  var rowSpacing: CGFloat = 0
   /// 描画する行数の上限（完全行＋部分行1つまで）
   var maxRows: Int = Int.max
   /// 表示高さ（pt）。nil なら全行分の高さ
   var visibleHeight: CGFloat? = nil
   @ViewBuilder var row: (DashSnapshot.RecentCompleted) -> Row
 
+  private var pitch: CGFloat { rowHeight + rowSpacing }
+  private func contentHeight(_ n: Int) -> CGFloat {
+    n <= 0 ? 0 : CGFloat(n) * rowHeight + CGFloat(n - 1) * rowSpacing
+  }
   private var viewport: CGFloat {
-    visibleHeight ?? rowHeight * CGFloat(min(rows.count, maxRows))
+    visibleHeight ?? contentHeight(min(rows.count, maxRows))
   }
   private var truncated: Bool {
-    CGFloat(rows.count) * rowHeight > viewport + 0.5 || rows.count > maxRows
+    contentHeight(rows.count) > viewport + 0.5 || rows.count > maxRows
   }
   /// 完全に見える行数。切れている場合は最後の1行を部分行として溶かす
   private var fullRows: Int {
-    truncated ? max(0, Int(ceil(viewport / rowHeight)) - 1) : min(rows.count, maxRows)
+    truncated ? max(0, Int(ceil((viewport + rowSpacing) / pitch)) - 1) : min(rows.count, maxRows)
   }
   private var renderCount: Int {
     truncated ? min(rows.count, maxRows, fullRows + 1) : min(rows.count, maxRows)
@@ -568,8 +574,8 @@ struct DissolvingList<Row: View>: View {
 
   var body: some View {
     let vp = max(viewport, 1)
-    let fadeStart = CGFloat(fullRows) * rowHeight
-    VStack(alignment: .leading, spacing: 0) {
+    let fadeStart = contentHeight(fullRows)
+    VStack(alignment: .leading, spacing: rowSpacing) {
       ForEach(Array(rows.prefix(renderCount).enumerated()), id: \.offset) { _, item in
         row(item)
           .frame(maxWidth: .infinity, alignment: .leading)

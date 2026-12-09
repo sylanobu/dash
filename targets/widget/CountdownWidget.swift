@@ -360,7 +360,7 @@ struct CountdownMediumView: View {
       } else if snap.remainingCount == 0 {
         Spacer().frame(height: 6)
         // タスク小・全完了と同じ配置（実績と件数は横並び1段、
-        // リストはその下で2行＋フェード）
+        // リストはその下で2行＋フェード、行間4pt）
         VStack(alignment: .leading, spacing: 0) {
           VStack(alignment: .leading, spacing: 0) {
             Text("今日の実績")
@@ -388,8 +388,11 @@ struct CountdownMediumView: View {
           DissolvingList(
             rows: snap.recentCompletedList,
             rowHeight: 20,
+            rowSpacing: 4,
             maxRows: 3,
-            visibleHeight: snap.recentCompletedList.count > 2 ? 56 : CGFloat(snap.recentCompletedList.count) * 20
+            visibleHeight: snap.recentCompletedList.count > 2
+              ? 56
+              : max(0, CGFloat(snap.recentCompletedList.count) * 24 - 4)
           ) { item in
             CompletedRow(item: item, showElapsed: false)
           }
