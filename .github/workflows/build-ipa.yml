@@ -139,7 +139,7 @@ jobs:
       - name: Package .ipa
         run: |
           set -euo pipefail
-          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/MuseDash.app"
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/app.app"
           test -d "${APP_PATH}" || { echo "::error::${APP_PATH} not found"; exit 1; }
           rm -rf Payload MuseDash.ipa
           mkdir -p Payload
