@@ -117,13 +117,28 @@ function WeekMini({
   );
   const { dayMin, weekMin, todayMin } = useMemo(() => {
     // 空き計算は生活ブロックを含む全予定で数える（ブロックの主目的はこの計算）
+    // 重なった予定は二重に数えないよう、日ごとに区間マージ（union）してから合計する
     const timed = (cal.events || []).filter((ev) => !ev.allDay);
-    const dm = days.map((ymd) =>
-      timed.reduce((a, ev) => {
-        const seg = segmentOfDay(ev, ymd);
-        return a + (seg ? seg.endMin - seg.startMin : 0);
-      }, 0)
-    );
+    const dm = days.map((ymd) => {
+      const segs = timed
+        .map((ev) => segmentOfDay(ev, ymd))
+        .filter((s): s is { startMin: number; endMin: number } => !!s)
+        .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+      let total = 0;
+      let curStart = -1;
+      let curEnd = -1;
+      for (const s of segs) {
+        if (s.startMin > curEnd) {
+          if (curEnd >= 0) total += curEnd - curStart;
+          curStart = s.startMin;
+          curEnd = s.endMin;
+        } else if (s.endMin > curEnd) {
+          curEnd = s.endMin;
+        }
+      }
+      if (curEnd >= 0) total += curEnd - curStart;
+      return total;
+    });
     const ti = days.indexOf(today);
     return {
       dayMin: dm,

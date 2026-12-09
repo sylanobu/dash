@@ -256,6 +256,19 @@ export function ekEventsToCalResponse(
   calendars: EkCalendarLike[],
   events: EkEventLike[]
 ): CalResponse {
+  return ekEventsToCalResponsePaired(calendars, events).resp;
+}
+
+/**
+ * 変換結果と元の EKEvent オブジェクトの対応表も返す版。
+ * 変換側で開始順にソートするため、呼び出し側が配列 index で対応付けると
+ * 順序がずれて別予定のオブジェクトを掴む事故になる。対応は必ずこの
+ * ペアで取ること。
+ */
+export function ekEventsToCalResponsePaired(
+  calendars: EkCalendarLike[],
+  events: EkEventLike[]
+): { resp: CalResponse; pairs: { mapped: CalEvent; raw: EkEventLike }[] } {
   const byId = new Map(calendars.map((c) => [c.id, c]));
   const seriesRules = new Map<string, CalRrule>();
   for (const ev of events) {
@@ -266,17 +279,22 @@ export function ekEventsToCalResponse(
       );
     }
   }
-  const mapped = events.map((ev) => {
+  const pairs = events.map((ev) => {
     const supplement =
       ev.isDetached && !ev.recurrenceRule
         ? seriesRules.get(`${ev.calendarId}|${ev.title}`) ?? null
         : null;
-    return ekEventToCalEvent(ev, byId, supplement);
+    return { mapped: ekEventToCalEvent(ev, byId, supplement), raw: ev };
   });
-  mapped.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  pairs.sort((a, b) =>
+    a.mapped.start < b.mapped.start ? -1 : a.mapped.start > b.mapped.start ? 1 : 0
+  );
   return {
-    events: mapped,
-    calendars: calendars.map(ekCalendarToCalCalendar),
+    resp: {
+      events: pairs.map((p) => p.mapped),
+      calendars: calendars.map(ekCalendarToCalCalendar),
+    },
+    pairs,
   };
 }
 

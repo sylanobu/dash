@@ -152,10 +152,16 @@ export function useEventMutations({
           setTimeout(load, 1200);
           setTimeout(load, 4000);
           setTimeout(load, 10000);
-        } catch {
+        } catch (e) {
           unregisterCalPending(pendingId);
           if (snapshot) setCal(snapshot);
-          flash('保存に失敗しました');
+          // 失敗理由（Worker のエラー文・HTTP ステータス・EventKit の
+          // 例外文）をそのまま出す。切り分けが速くなる
+          const reason =
+            e instanceof Error && e.message
+              ? `（${e.message.slice(0, 80)}）`
+              : '';
+          flash(`保存に失敗しました${reason}`);
         }
       })();
     },

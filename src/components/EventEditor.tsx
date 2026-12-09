@@ -62,6 +62,10 @@ function durMinutes(f: EventForm): number {
 }
 
 /** 楽観表示用: フォームのペイロードから画面表示用の一時イベントを作る */
+function errReason(e: unknown): string {
+  return e instanceof Error && e.message ? `（${e.message.slice(0, 80)}）` : '';
+}
+
 function localEventFromPayload(
   p: ReturnType<typeof payloadFromForm>,
   calendarName: string,
@@ -513,8 +517,8 @@ function EventAddForm({
         if (r === 'queued') queued = true;
       }
       onDone(queued ? 'オフラインのため、接続が戻ったら送信します' : msg);
-    } catch {
-      setErr('追加に失敗しました');
+    } catch (e) {
+      setErr('追加に失敗しました' + errReason(e));
     }
     setBusy(false);
   };
@@ -670,8 +674,8 @@ function EventEditForm({
           ? 'オフラインのため、接続が戻ったら送信します'
           : '予定を変更しました'
       );
-    } catch {
-      setErr('保存に失敗しました');
+    } catch (e) {
+      setErr('保存に失敗しました' + errReason(e));
     }
     setBusy(false);
   };
@@ -694,8 +698,8 @@ function EventEditForm({
           ? 'オフラインのため、接続が戻ったら送信します'
           : '予定をコピーしました'
       );
-    } catch {
-      setErr('コピーに失敗しました');
+    } catch (e) {
+      setErr('コピーに失敗しました' + errReason(e));
     }
     setBusy(false);
   };
@@ -717,8 +721,8 @@ function EventEditForm({
           ? 'オフラインのため、接続が戻ったら送信します'
           : '予定を削除しました'
       );
-    } catch {
-      setErr('削除に失敗しました');
+    } catch (e) {
+      setErr('削除に失敗しました' + errReason(e));
     }
     setBusy(false);
   };

@@ -10,7 +10,7 @@ import {
   EkEventDetails,
   EkRecurrenceRuleLike,
   EventKitPermission,
-  ekEventsToCalResponse,
+  ekEventsToCalResponsePaired,
   ekIdOf,
   parseAppDateTime,
   payloadToEkDetails,
@@ -95,13 +95,13 @@ export async function fetchEventKitCalendar(
     start,
     end
   );
-  const resp = ekEventsToCalResponse(calendars, events);
+  const { resp, pairs } = ekEventsToCalResponsePaired(calendars, events);
   // 取得範囲のオブジェクトを差し替える（範囲外の古い参照は残す）
   const freshKeys = new Set<string>();
-  resp.events.forEach((mapped, i) => {
+  pairs.forEach(({ mapped, raw }) => {
     const key = cacheKey(mapped);
     freshKeys.add(key);
-    occurrenceCache.set(key, events[i]);
+    occurrenceCache.set(key, raw as EkEvent);
   });
   for (const key of Array.from(occurrenceCache.keys())) {
     if (freshKeys.has(key)) continue;
@@ -138,13 +138,21 @@ async function resolveOccurrence(ev: CalEvent): Promise<EkEvent> {
   }
   if (base && occurrenceMatches(base, ev)) return base;
   if (base) {
-    try {
-      const occ = base.getOccurrenceSync({
-        instanceStartDate: parseAppDateTime(ev.start),
-      });
-      if (occurrenceMatches(occ, ev)) return occ;
-    } catch {
-      /* 下の走査へフォールバック */
+    // ネイティブの getOccurrence は開始時刻一致で回を探す。移動済みの回は
+    // 現在の開始（ev.start）、通常回は元の回開始（recId）でも一致する。
+    // 両方試して、一致したものだけ採用する。
+    const candidates = [ev.start, ev.recId].filter(
+      (v, i, a): v is string => !!v && a.indexOf(v) === i
+    );
+    for (const cand of candidates) {
+      try {
+        const occ = base.getOccurrenceSync({
+          instanceStartDate: parseAppDateTime(cand),
+        });
+        if (occurrenceMatches(occ, ev)) return occ;
+      } catch {
+        /* 次の候補へ */
+      }
     }
   }
   // 走査フォールバック: 対象日の前後で occurrenceDate が一致する回を探す
@@ -314,6 +322,7 @@ export async function eventKitUpdate(
     // （切り離し回は引き継がれない）。
     try {
       await obj.update(Object.assign({}, details, { calendarId: wantCalId }));
+      await verifyUpdated(target, payload, wantCalId);
       return;
     } catch {
       const master = await resolveSeriesMaster(target);
@@ -327,7 +336,60 @@ export async function eventKitUpdate(
       return;
     }
   }
-  await obj.update(details);
+  // 単発（scope single）のカレンダー移動も calendarId を渡す。
+  // 以前は series のときだけ渡していたため、単発の種類変更が
+  // 無言で効かなかった（保存成功扱いでカレンダーだけ戻る）。
+  await obj.update(
+    calChanged
+      ? Object.assign({}, details, { calendarId: wantCalId })
+      : details
+  );
+  await verifyUpdated(target, payload, calChanged ? wantCalId : null);
+}
+
+/**
+ * 保存後の読み戻し検証。EventKit 側で無言に効いていない場合を
+ * 「成功」として素通ししないため、対象回を新規走査で引き直し、
+ * タイトル・開始・終了・カレンダーがペイロードと一致するか確かめる。
+ * 一致すれば occurrenceCache も新しいオブジェクトへ差し替える。
+ */
+async function verifyUpdated(
+  target: CalEvent,
+  payload: CalWritePayload,
+  wantCalId: string | null
+): Promise<void> {
+  const m = calModule();
+  if (!m) return;
+  const calendars = await m.getCalendars(m.EntityTypes.EVENT);
+  const center = parseAppDateTime(payload.start);
+  const events = await m.listEvents(
+    calendars.map((c) => c.id),
+    new Date(center.getTime() - 2 * 24 * 3600 * 1000),
+    new Date(center.getTime() + 2 * 24 * 3600 * 1000)
+  );
+  const wantStart = toJstIso(parseAppDateTime(payload.start)).slice(0, 16);
+  const wantEnd = toJstIso(parseAppDateTime(payload.end)).slice(0, 16);
+  const found = events.find((e) => {
+    if (e.title !== payload.title) return false;
+    if (toJstIso(e.startDate as string).slice(0, 16) !== wantStart) return false;
+    if (toJstIso(e.endDate as string).slice(0, 16) !== wantEnd) return false;
+    if (wantCalId && e.calendarId !== wantCalId) return false;
+    // 繰り返しの回は元の回開始（recId）が一致するものだけを正とする
+    if (target.recId) {
+      const occ = e.originalStartDate
+        ? toJstIso(e.originalStartDate as string)
+        : null;
+      if (occ !== target.recId) return false;
+    }
+    return true;
+  });
+  if (!found) {
+    throw new Error('保存が反映されませんでした（読み戻しで不一致）');
+  }
+  const key = target.recId
+    ? `${EK_PREFIX}${found.id}|${target.recId}`
+    : `${EK_PREFIX}${found.id}`;
+  occurrenceCache.set(key, found);
 }
 
 export async function eventKitDelete(

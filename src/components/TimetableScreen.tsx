@@ -473,7 +473,7 @@ export default function TimetableScreen({
         load();
         setTimeout(load, 3000);
         setTimeout(load, 10000);
-      } catch {
+      } catch (e) {
         unregisterCalPending(pendingId);
         if (snapshot) replaceCalData(snapshot);
         setOverrides((p) => {
@@ -481,7 +481,12 @@ export default function TimetableScreen({
           delete n[key];
           return n;
         });
-        flash('移動に失敗しました');
+        flash(
+          '移動に失敗しました' +
+            (e instanceof Error && e.message
+              ? `（${e.message.slice(0, 80)}）`
+              : '')
+        );
       }
     },
     [flash, load]
@@ -1396,9 +1401,24 @@ const DayColumn = React.memo(function DayColumn({
       Gesture.Tap()
         .maxDuration(260)
         .onEnd((e) => {
+          // ブロック上のタップはブロック側が処理する。ヒットテストが
+          // 漏れて空きマス側へ届いた場合でも、ブロック矩形内なら追加を
+          // 開かない（生活ブロックをタップして「予定を追加」が開く事故防止）
+          const hitBlock = [...lifeItems, ...items].some((it) => {
+            const laneW = dayW / it.lanes;
+            const left = it.lane * laneW + 3;
+            const top = Math.max(0, it.s) * PXMIN + 3;
+            return (
+              e.x >= left &&
+              e.x <= left + laneW - 6 &&
+              e.y >= top &&
+              e.y <= top + drawH(it)
+            );
+          });
+          if (hitBlock) return;
           runOnJS(onSlotPress)(ymd, e.y);
         }),
-    [ymd, onSlotPress]
+    [ymd, onSlotPress, items, lifeItems, dayW]
   );
   return (
     <View
@@ -1423,50 +1443,34 @@ const DayColumn = React.memo(function DayColumn({
       <GestureDetector gesture={slotTap} touchAction="auto">
         <Animated.View style={StyleSheet.absoluteFill} collapsable={false} />
       </GestureDetector>
-      {/* 生活ブロック: 通常時は背景レイヤー（タッチ透過・常時表示）。
-          編集モード（予定 OFF）では EventBlock として描き、タップ編集と
-          ドラッグ/リサイズ（この回だけ保存）ができる */}
-      {lifeInteractive
-        ? lifeItems.map((it) => {
-            const laneW = dayW / it.lanes;
-            return (
-              <EventBlock
-                key={evKey(it.ev)}
-                ev={it.ev}
-                dayIndex={dayIndex}
-                dayW={dayW}
-                top={Math.max(0, it.s) * PXMIN + 3}
-                height={drawH(it)}
-                left={it.lane * laneW + 3}
-                width={laneW - 6}
-                draggable
-                life
-                onCommit={onCommit}
-                onActiveChange={onActiveChange}
-                onDragTarget={onDragTarget}
-                onEdit={onEdit}
-                scrollGuardRef={scrollGuardRef}
-                scrollRefs={scrollRefs}
-              />
-            );
-          })
-        : lifeItems.map((it) => (
-            <View
-              key={evKey(it.ev)}
-              pointerEvents="none"
-              style={[
-                styles.lifeBlock,
-                {
-                  top: Math.max(0, it.s) * PXMIN + 3,
-                  height: drawH(it),
-                },
-              ]}
-            >
-              <Text style={styles.lifeBlockText} numberOfLines={1}>
-                {it.ev.title}
-              </Text>
-            </View>
-          ))}
+      {/* 生活ブロック: 背景トーンで描くが、通常時もタップで編集を開ける
+          （ドラッグ/リサイズは編集モード（予定 OFF）でのみ）。
+          以前は通常時 pointerEvents="none" で、ブロックをタップすると
+          空きマスの追加フォームが開いてしまい「予定を変更できない」
+          と誤認されていた */}
+      {lifeItems.map((it) => {
+        const laneW = dayW / it.lanes;
+        return (
+          <EventBlock
+            key={evKey(it.ev)}
+            ev={it.ev}
+            dayIndex={dayIndex}
+            dayW={dayW}
+            top={Math.max(0, it.s) * PXMIN + 3}
+            height={drawH(it)}
+            left={it.lane * laneW + 3}
+            width={laneW - 6}
+            draggable={lifeInteractive}
+            life
+            onCommit={onCommit}
+            onActiveChange={onActiveChange}
+            onDragTarget={onDragTarget}
+            onEdit={onEdit}
+            scrollGuardRef={scrollGuardRef}
+            scrollRefs={scrollRefs}
+          />
+        );
+      })}
       {/* ドロップ先ハイライト（Web の .tt2-drop） */}
       {drop ? (
         <View
