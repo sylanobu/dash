@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -46,15 +47,19 @@ import {
 } from '../lib/offlineQueue';
 import { flushOfflineQueue, requestResync, useResyncHandler } from '../lib/resync';
 import { clearAppCache } from '../lib/cacheClear';
-import { daysBetween, mondayOf, todayJst } from '../lib/date';
+import { daysBetween, fmtDateJa, mondayOf, todayJst } from '../lib/date';
 import {
+  addExam,
+  ExamItem,
   isCalendarHidden,
+  nearestExamItem,
+  removeExam,
   setBgIntervalMinutes,
   setCalendarHidden,
-  setExamCountdown,
   setPref,
+  updateExam,
   useBgIntervalMinutes,
-  useExamCountdown,
+  useExamList,
   useHiddenCalendars,
   usePref,
   useShownCalendars,
@@ -134,10 +139,6 @@ export default function SettingsScreen() {
   const bgInterval = useBgIntervalMinutes();
   const [bgState, setBgState] = useState(() => getBackgroundCheckState());
   const [bgChecking, setBgChecking] = useState(false);
-  // Phase 46: 試験カウントダウン（ウィジェット用）
-  const exam = useExamCountdown();
-  const [examNameText, setExamNameText] = useState(() => exam.name);
-  const examDays = daysBetween(todayJst(), exam.date);
   // Phase 45: アイコンバッジ（今日の残りタスク数）
   const badgeOn = usePref('badge');
   // Phase 48 修正: 生活予定（計画）を予定ウィジェットに出すか
@@ -245,12 +246,6 @@ export default function SettingsScreen() {
   const onBgIntervalChange = (v: string) => {
     setBgIntervalMinutes(Number(v));
     syncBackgroundCheckSettings();
-  };
-
-  const saveExamCountdown = (name: string, date: string) => {
-    setExamCountdown(name, date);
-    void syncWidgetNow();
-    flash('試験カウントダウンを保存しました');
   };
 
   const doBgCheckNow = async () => {
@@ -585,45 +580,7 @@ export default function SettingsScreen() {
           )}
         </View>
 
-        <View style={[common.card, { marginTop: 14 }]}>
-          <GlassFill radius={26} />
-          <View style={common.cardHead}>
-            <Text style={common.cardTitle}>試験カウントダウン</Text>
-          </View>
-          <Text style={styles.note}>
-            ホーム画面・ロック画面のカウントダウンウィジェットに表示します。
-            {examDays > 0
-              ? ` ${exam.name}まであと${examDays}日です。`
-              : examDays === 0
-                ? ` ${exam.name}は当日です。`
-                : ` ${exam.name}は終了しています。`}
-          </Text>
-          <Text style={[styles.note, { marginTop: 14 }]}>試験名</Text>
-          <Input
-            value={examNameText}
-            onChangeText={setExamNameText}
-            onEndEditing={() => saveExamCountdown(examNameText, exam.date)}
-            onBlur={() => saveExamCountdown(examNameText, exam.date)}
-            onSubmitEditing={() => saveExamCountdown(examNameText, exam.date)}
-            placeholder="共テ体験受験"
-            returnKeyType="done"
-            style={{ marginTop: 8 }}
-          />
-          <Btn
-            label="試験名を保存"
-            variant="blue"
-            onPress={() => saveExamCountdown(examNameText, exam.date)}
-            style={{ marginTop: 10 }}
-          />
-          <Text style={[styles.note, { marginTop: 14 }]}>試験日</Text>
-          <View style={{ marginTop: 8 }}>
-            <DateField
-              value={exam.date}
-              onChange={(d) => saveExamCountdown(examNameText, d)}
-              contextLabel="試験日"
-            />
-          </View>
-        </View>
+        <ExamCountdownCard flash={flash} />
 
         <View style={[common.card, { marginTop: 14 }]}>
           <GlassFill radius={26} />
@@ -785,6 +742,174 @@ export default function SettingsScreen() {
   );
 }
 
+/**
+ * 試験カウントダウン設定（Phase 49: 複数化）。
+ * 試験を行リストで持ち、行タップでその場編集（保存ボタンなし、名前は
+ * 入力確定で保存・日付は選択即保存）。ウィジェットには一番近い未終了の
+ * 試験が出る。下に小ウィジェット風プレビューを置き、編集が即反映される。
+ */
+function ExamCountdownCard({ flash }: { flash: (msg: string) => void }) {
+  const exams = useExamList();
+  const today = todayJst();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState('');
+
+  const commitName = (e: ExamItem) => {
+    const name = draftName.trim();
+    if (name && name !== e.name) {
+      updateExam(e.id, { name });
+      void syncWidgetNow();
+    } else {
+      setDraftName(e.name);
+    }
+  };
+
+  const startEdit = (e: ExamItem) => {
+    if (editingId && editingId !== e.id) {
+      const cur = exams.find((x) => x.id === editingId);
+      if (cur) commitName(cur);
+    }
+    setEditingId(e.id);
+    setDraftName(e.name);
+  };
+
+  const onAdd = () => {
+    const item = addExam();
+    setEditingId(item.id);
+    setDraftName(item.name);
+    void syncWidgetNow();
+  };
+
+  const onRemove = (e: ExamItem) => {
+    removeExam(e.id);
+    setEditingId(null);
+    void syncWidgetNow();
+    flash('試験を削除しました');
+  };
+
+  const daysLabel = (days: number) =>
+    days > 0 ? `あと${days}日` : days === 0 ? '当日' : '終了';
+
+  // プレビューは編集中の名前下書きも反映する
+  const effective = exams.map((e) =>
+    e.id === editingId ? { ...e, name: draftName.trim() || e.name } : e
+  );
+  const nearest = nearestExamItem(effective, today);
+  const nearestDays = daysBetween(today, nearest.date);
+
+  return (
+    <View style={[common.card, { marginTop: 14 }]}>
+      <GlassFill radius={26} />
+      <View style={styles.examHead}>
+        <Text style={common.cardTitle}>試験カウントダウン</Text>
+        <Pressable onPress={onAdd} accessibilityLabel="試験を追加">
+          <View style={styles.examAddBtn}>
+            <Text style={styles.examAddText}>＋ 追加</Text>
+          </View>
+        </Pressable>
+      </View>
+      <Text style={styles.note}>
+        ウィジェットには一番近い試験が出ます。変更はその場で保存されます。
+      </Text>
+
+      {exams.map((e) => {
+        const days = daysBetween(today, e.date);
+        const ended = days < 0;
+        const isNearest = e.id === nearest.id;
+        const editing = e.id === editingId;
+        return (
+          <View
+            key={e.id}
+            style={[styles.examRow, isNearest && styles.examRowNearest]}
+          >
+            <Pressable
+              onPress={() => (editing ? setEditingId(null) : startEdit(e))}
+              accessibilityLabel={`${e.name}を編集`}
+            >
+              <View style={styles.examRowMain}>
+                <View style={styles.examRowLeft}>
+                  <Text
+                    style={[styles.examName, ended && styles.examEndedText]}
+                    numberOfLines={1}
+                  >
+                    {e.name}
+                  </Text>
+                  <Text style={styles.examDate}>
+                    {`${e.date.slice(0, 4)}年${fmtDateJa(e.date)}`}
+                  </Text>
+                </View>
+                <View style={styles.examRowRight}>
+                  <Text
+                    style={[
+                      styles.examDays,
+                      isNearest && !ended && styles.examDaysNearest,
+                      ended && styles.examEndedText,
+                    ]}
+                  >
+                    {daysLabel(days)}
+                  </Text>
+                  {isNearest ? (
+                    <Text style={styles.examWidgetMark}>ウィジェット表示中</Text>
+                  ) : null}
+                </View>
+              </View>
+            </Pressable>
+            {editing ? (
+              <View style={styles.examEdit}>
+                <Input
+                  value={draftName}
+                  onChangeText={setDraftName}
+                  onEndEditing={() => commitName(e)}
+                  onBlur={() => commitName(e)}
+                  onSubmitEditing={() => commitName(e)}
+                  placeholder="試験名"
+                  returnKeyType="done"
+                />
+                <View style={{ marginTop: 8 }}>
+                  <DateField
+                    value={e.date}
+                    onChange={(d) => {
+                      updateExam(e.id, { date: d });
+                      void syncWidgetNow();
+                    }}
+                    contextLabel="試験日"
+                  />
+                </View>
+                <View style={styles.examEditBtns}>
+                  <Pressable
+                    onPress={() => onRemove(e)}
+                    accessibilityLabel="この試験を削除"
+                  >
+                    <Text style={styles.examDeleteText}>削除</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      commitName(e);
+                      setEditingId(null);
+                    }}
+                    accessibilityLabel="編集を閉じる"
+                  >
+                    <Text style={styles.examDoneText}>完了</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+
+      <Text style={styles.examPreviewLabel}>ウィジェット表示</Text>
+      <View style={styles.examPreview}>
+        <Text style={styles.examPreviewName} numberOfLines={1}>
+          {nearest.name}
+        </Text>
+        <Text style={styles.examPreviewDays}>{daysLabel(nearestDays)}</Text>
+        <Text style={styles.examPreviewDate}>{fmtDateJa(nearest.date)}</Text>
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   head: {
     paddingHorizontal: 14,
@@ -804,5 +929,121 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: C.slate,
     fontVariant: ['tabular-nums'],
+  },
+  // Phase 49: 試験カウントダウン複数化
+  examHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  examAddBtn: {
+    backgroundColor: 'rgba(59,91,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(59,91,255,0.18)',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  examAddText: {
+    fontFamily: FONT,
+    fontSize: 13,
+    fontWeight: '600',
+    color: C.blue,
+  },
+  examRow: {
+    marginTop: 8,
+    backgroundColor: C.glassHi,
+    borderWidth: 1,
+    borderColor: 'rgba(20,24,32,0.08)',
+    borderRadius: 14,
+    padding: 12,
+  },
+  examRowNearest: { borderColor: 'rgba(59,91,255,0.25)' },
+  examRowMain: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+  },
+  examRowLeft: { flex: 1, minWidth: 0 },
+  examName: { fontFamily: FONT, fontSize: 16, color: C.ink },
+  examDate: {
+    fontFamily: FONT,
+    fontSize: 12,
+    color: C.faint,
+    marginTop: 2,
+    fontVariant: ['tabular-nums'],
+  },
+  examRowRight: { alignItems: 'flex-end' },
+  examDays: {
+    fontFamily: FONT,
+    fontSize: 16,
+    fontWeight: '600',
+    color: C.ink,
+    fontVariant: ['tabular-nums'],
+  },
+  examDaysNearest: { fontWeight: '700', color: C.blue },
+  examWidgetMark: {
+    fontFamily: FONT,
+    fontSize: 11,
+    color: C.faint,
+    marginTop: 2,
+  },
+  examEndedText: { color: C.faint },
+  examEdit: { marginTop: 12 },
+  examEditBtns: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 10,
+    paddingHorizontal: 2,
+  },
+  examDeleteText: {
+    fontFamily: FONT,
+    fontSize: 14,
+    color: C.red,
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+  },
+  examDoneText: {
+    fontFamily: FONT,
+    fontSize: 14,
+    fontWeight: '600',
+    color: C.blue,
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+  },
+  examPreviewLabel: {
+    fontFamily: FONT,
+    fontSize: 11,
+    color: C.faint,
+    marginTop: 16,
+  },
+  examPreview: {
+    marginTop: 6,
+    width: 158,
+    height: 158,
+    backgroundColor: C.glassHi,
+    borderWidth: 1,
+    borderColor: 'rgba(20,24,32,0.08)',
+    borderRadius: 22,
+    padding: 12,
+    justifyContent: 'center',
+  },
+  examPreviewName: { fontFamily: FONT, fontSize: 13, color: C.slate },
+  examPreviewDays: {
+    fontFamily: FONT,
+    fontSize: 34,
+    fontWeight: '700',
+    color: C.ink,
+    lineHeight: 40,
+    fontVariant: ['tabular-nums'],
+  },
+  examPreviewDate: {
+    fontFamily: FONT,
+    fontSize: 12,
+    color: C.faint,
+    marginTop: 4,
   },
 });

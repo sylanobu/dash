@@ -1,6 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { useSyncExternalStore } from 'react';
+import { parseYmd, todayJst, toYmd } from './date';
 
 // Phase 10（項目12）: ハプティクスの ON/OFF 設定。
 // 保存先はトークンと同じ流儀（ネイティブ = SecureStore、Web = localStorage）。
@@ -80,6 +81,10 @@ export function useBgIntervalMinutes(): number {
 
 // Phase 46: 試験カウントダウン（ウィジェット用）。既定は共テ体験受験
 // 2027-01-17。スナップショット経由で App Group へ渡る。
+// Phase 49: 複数化。試験リスト（pref_exam_list）で保持し、ウィジェットへは
+// 従来どおり単一組（今日以降で一番近い未終了の試験）を渡す。旧単一設定
+// （pref_exam_name / pref_exam_date）は初回読み込みでリストへ移行する。
+const EXAM_LIST_KEY = 'pref_exam_list';
 const EXAM_NAME_KEY = 'pref_exam_name';
 const EXAM_DATE_KEY = 'pref_exam_date';
 export const DEFAULT_EXAM_NAME = '共テ体験受験';
@@ -88,10 +93,11 @@ export interface ExamCountdown {
   name: string;
   date: string;
 }
-let examCountdownState: ExamCountdown = {
-  name: DEFAULT_EXAM_NAME,
-  date: DEFAULT_EXAM_DATE,
-};
+export interface ExamItem {
+  id: string;
+  name: string;
+  date: string;
+}
 
 function validExamDate(date: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
@@ -99,33 +105,139 @@ function validExamDate(date: string): boolean {
   return !Number.isNaN(ms);
 }
 
-export function examCountdown(): ExamCountdown {
-  return examCountdownState;
+let examSeq = 0;
+function newExamId(): string {
+  examSeq += 1;
+  return `exam_${Date.now().toString(36)}_${examSeq.toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2, 6)}`;
 }
 
-export function setExamCountdown(name: string, date: string): void {
-  examCountdownState = {
-    name: name.trim() || DEFAULT_EXAM_NAME,
-    date: validExamDate(date) ? date : DEFAULT_EXAM_DATE,
+function defaultExamItem(): ExamItem {
+  return { id: newExamId(), name: DEFAULT_EXAM_NAME, date: DEFAULT_EXAM_DATE };
+}
+
+/** 日付順（近い順）。同日は元の並びを保つ */
+function sortExams(list: ExamItem[]): ExamItem[] {
+  return [...list].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+}
+
+function normalizeExamItem(raw: unknown): ExamItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const name = typeof r.name === 'string' ? r.name.trim() : '';
+  const date = typeof r.date === 'string' ? r.date : '';
+  if (!validExamDate(date)) return null;
+  return {
+    id: typeof r.id === 'string' && r.id ? r.id : newExamId(),
+    name: name || DEFAULT_EXAM_NAME,
+    date,
   };
-  notify();
-  const write = (key: string, raw: string) => {
-    if (Platform.OS === 'web') {
-      try {
-        window.localStorage.setItem(key, raw);
-      } catch {
-        /* noop */
-      }
-      return;
+}
+
+let examListState: ExamItem[] = [defaultExamItem()];
+
+function writeExamList(): void {
+  const raw = JSON.stringify(examListState);
+  if (Platform.OS === 'web') {
+    try {
+      window.localStorage.setItem(EXAM_LIST_KEY, raw);
+    } catch {
+      /* noop */
     }
-    SecureStore.setItemAsync(key, raw).catch(() => {});
-  };
-  write(EXAM_NAME_KEY, examCountdownState.name);
-  write(EXAM_DATE_KEY, examCountdownState.date);
+    return;
+  }
+  SecureStore.setItemAsync(EXAM_LIST_KEY, raw).catch(() => {});
+}
+
+/** ウィジェットに出す試験: 今日以降で一番近いもの。全て終了済みなら直近の終了試験 */
+export function nearestExamItem(
+  list: ExamItem[] = examListState,
+  today: string = todayJst()
+): ExamItem {
+  const sorted = sortExams(list);
+  return (
+    sorted.find((e) => e.date >= today) ??
+    sorted[sorted.length - 1] ??
+    defaultExamItem()
+  );
+}
+
+let nearestCache: {
+  list: ExamItem[];
+  today: string;
+  value: ExamCountdown;
+} | null = null;
+
+/** 従来互換: ウィジェットへ渡す単一組（一番近い試験） */
+export function examCountdown(): ExamCountdown {
+  const today = todayJst();
+  if (
+    nearestCache &&
+    nearestCache.list === examListState &&
+    nearestCache.today === today
+  ) {
+    return nearestCache.value;
+  }
+  const n = nearestExamItem(examListState, today);
+  const value: ExamCountdown = { name: n.name, date: n.date };
+  nearestCache = { list: examListState, today, value };
+  return value;
 }
 
 export function useExamCountdown(): ExamCountdown {
-  return useSyncExternalStore(subscribe, () => examCountdownState);
+  return useSyncExternalStore(subscribe, () => examCountdown());
+}
+
+export function examList(): ExamItem[] {
+  return examListState;
+}
+
+export function useExamList(): ExamItem[] {
+  return useSyncExternalStore(subscribe, () => examListState);
+}
+
+/** 試験を追加する（既定: 30日後）。追加した行を返す */
+export function addExam(): ExamItem {
+  const base = parseYmd(todayJst());
+  base.setDate(base.getDate() + 30);
+  const item: ExamItem = { id: newExamId(), name: '新しい試験', date: toYmd(base) };
+  examListState = sortExams([...examListState, item]);
+  notify();
+  writeExamList();
+  return item;
+}
+
+export function updateExam(
+  id: string,
+  patch: { name?: string; date?: string }
+): void {
+  const cur = examListState.find((e) => e.id === id);
+  if (!cur) return;
+  const name =
+    patch.name !== undefined ? patch.name.trim() || cur.name : cur.name;
+  const date =
+    patch.date !== undefined && validExamDate(patch.date) ? patch.date : cur.date;
+  if (name === cur.name && date === cur.date) return;
+  examListState = sortExams(
+    examListState.map((e) => (e.id === id ? { ...e, name, date } : e))
+  );
+  notify();
+  writeExamList();
+}
+
+/** 試験を削除する。最後の1件を消したら既定に戻す */
+export function removeExam(id: string): void {
+  const next = examListState.filter((e) => e.id !== id);
+  if (next.length === examListState.length) return;
+  examListState = next.length ? next : [defaultExamItem()];
+  notify();
+  writeExamList();
+}
+
+/** 従来互換: 一番近い試験を書き換える */
+export function setExamCountdown(name: string, date: string): void {
+  updateExam(nearestExamItem().id, { name, date });
 }
 const listeners = new Set<() => void>();
 
@@ -159,18 +271,44 @@ export async function loadPrefs(): Promise<void> {
     /* 読めなければ既定値のまま */
   }
   try {
-    const rawName =
+    const rawList =
       Platform.OS === 'web'
-        ? window.localStorage.getItem(EXAM_NAME_KEY)
-        : await SecureStore.getItemAsync(EXAM_NAME_KEY);
-    const rawDate =
-      Platform.OS === 'web'
-        ? window.localStorage.getItem(EXAM_DATE_KEY)
-        : await SecureStore.getItemAsync(EXAM_DATE_KEY);
-    examCountdownState = {
-      name: rawName?.trim() ? rawName.trim() : DEFAULT_EXAM_NAME,
-      date: rawDate && validExamDate(rawDate) ? rawDate : DEFAULT_EXAM_DATE,
-    };
+        ? window.localStorage.getItem(EXAM_LIST_KEY)
+        : await SecureStore.getItemAsync(EXAM_LIST_KEY);
+    let items: ExamItem[] | null = null;
+    if (rawList) {
+      try {
+        const parsed: unknown = JSON.parse(rawList);
+        if (Array.isArray(parsed)) {
+          const norm = parsed
+            .map(normalizeExamItem)
+            .filter((x): x is ExamItem => x !== null);
+          if (norm.length) items = norm;
+        }
+      } catch {
+        /* 旧単一設定からの移行へ */
+      }
+    }
+    if (!items) {
+      // Phase 49: 旧単一設定（pref_exam_name / pref_exam_date）から移行
+      const rawName =
+        Platform.OS === 'web'
+          ? window.localStorage.getItem(EXAM_NAME_KEY)
+          : await SecureStore.getItemAsync(EXAM_NAME_KEY);
+      const rawDate =
+        Platform.OS === 'web'
+          ? window.localStorage.getItem(EXAM_DATE_KEY)
+          : await SecureStore.getItemAsync(EXAM_DATE_KEY);
+      items = [
+        {
+          id: newExamId(),
+          name: rawName?.trim() ? rawName.trim() : DEFAULT_EXAM_NAME,
+          date: rawDate && validExamDate(rawDate) ? rawDate : DEFAULT_EXAM_DATE,
+        },
+      ];
+    }
+    examListState = sortExams(items);
+    writeExamList();
   } catch {
     /* 読めなければ既定値のまま */
   }
