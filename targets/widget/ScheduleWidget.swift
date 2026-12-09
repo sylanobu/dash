@@ -534,8 +534,8 @@ struct ScheduleLargeView: View {
   private var renderLimit: Int { fullCapacity + 1 }
   private var cardHeight: CGFloat { snap.isStale(on: now) ? 262 : 300 }
   private var fadeActive: Bool { displayItems.count > fullCapacity }
-  /// 先頭行の位置は切れるかどうかによらず固定する
-  private var topPad: CGFloat { snap.isStale(on: now) ? 11 : 4 }
+  /// 先頭行の位置は切れるかどうか・stale かによらず固定する
+  private var topPad: CGFloat { 4 }
   private var fadeStart: CGFloat { topPad + CGFloat(fullCapacity) * 24 }
 
   var body: some View {
