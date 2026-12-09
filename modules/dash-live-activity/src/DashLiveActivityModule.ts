@@ -7,6 +7,8 @@ declare class DashLiveActivityModule extends NativeModule {
   getAppGroupValue(key: string): string | null;
   setAppGroupValue(key: string, value: string): void;
   removeAppGroupValue(key: string): void;
+  /** スナップショット書き込み後のタイムライン再読込（次回 .ipa 以降） */
+  reloadWidgetTimelines(): void;
   areLiveActivitiesEnabled(): boolean;
   getTimerActivityCount(): number;
   /** Phase 46: 既存 Activity の採用判定用（無ければ "" / 0） */

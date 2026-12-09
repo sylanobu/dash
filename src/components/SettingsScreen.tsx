@@ -39,6 +39,7 @@ import {
   ensureBadgePermission,
   getBadgePermissionState,
   syncWidgetNow,
+  widgetDiag,
 } from '../lib/widgetSync';
 import {
   discardItem,
@@ -143,6 +144,8 @@ export default function SettingsScreen() {
   const badgeOn = usePref('badge');
   // Phase 48 修正: 生活予定（計画）を予定ウィジェットに出すか
   const widgetLifeOn = usePref('widgetLifeEvents');
+  // ウィジェット診断（App Group の解決結果とスナップショットの読み戻し）
+  const [diag, setDiag] = useState(() => widgetDiag());
   // Phase 46: バッジ許可の状態（iOS 設定でバッジだけオフ等を案内する）
   const [badgeState, setBadgeState] = useState<BadgePermissionState>('unavailable');
   const queue = useOfflineQueue();
@@ -599,6 +602,33 @@ export default function SettingsScreen() {
           <Text style={styles.note}>
             オンにすると、計画カレンダーの生活予定（学校・部活・睡眠など）も予定ウィジェットに出ます。オフのときは生活予定を除いた予定だけを表示します。
           </Text>
+          <Text style={[styles.note, { marginTop: 10 }]}>
+            診断: グループ …{diag.groupId.slice(-12)}
+            {'\n'}候補 {diag.candidates.map((id) => `…${id.slice(-12)}`).join(' / ')}
+            {'\n'}書き込み{' '}
+            {diag.write.atMs
+              ? `${new Date(diag.write.atMs).toLocaleTimeString('ja-JP', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })} 読み戻し${diag.write.readBackOk ? 'OK' : 'NG'}`
+              : 'なし'}
+            {'\n'}スナップショット日付 {diag.snapshotDate ?? 'なし'}
+            {'\n'}リロード経路 {diag.write.reloadPresent ? 'あり' : 'なし'}
+            （ネイティブ{diag.nativeModulePresent ? 'あり' : 'なし'} / ExtensionStorage
+            {diag.extensionStoragePresent ? 'あり' : 'なし'}）
+            {'\n'}ウィジェット側{' '}
+            {diag.widgetSide
+              ? `読込 ${diag.widgetSide.loadResult ?? '?'} / 日付 ${diag.widgetSide.snapshotDate ?? '?'} / …${(diag.widgetSide.resolvedID ?? '').slice(-12)}`
+              : '診断なし（入れ物不一致か旧ビルド）'}
+          </Text>
+          <Pressable
+            onPress={() => {
+              void syncWidgetNow().then(() => setDiag(widgetDiag()));
+            }}
+            style={{ marginTop: 8 }}
+          >
+            <Text style={styles.note}>ウィジェットへ今すぐ書き込む</Text>
+          </Pressable>
         </View>
 
         <View style={[common.card, { marginTop: 14 }]}>

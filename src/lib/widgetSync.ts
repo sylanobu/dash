@@ -57,6 +57,8 @@ const SNAPSHOT_KEY = 'dashWidgetSnapshot';
 const AUTH_KEY = 'dashWidgetAuth';
 const PENDING_KEY = 'dashWidgetPendingActions';
 const OPEN_ADD_KEY = 'dashOpenAddTask';
+/** ウィジェット側が書く診断（解決ID・読込結果）。次回 .ipa のウィジェットが書く */
+const WIDGET_DIAG_KEY = 'dashWidgetDiag';
 
 type ExtensionStorageCtor = new (appGroup: string) => {
   set(key: string, value?: string): void;
@@ -167,12 +169,106 @@ function removeGroupValue(key: string): void {
   }
 }
 
-function reloadWidgets(): void {
+/** ExtensionStorage のネイティブモジュールが実在するか（JS フォールバックは無言で何もしない） */
+function extensionStorageNativePresent(): boolean {
   try {
-    extensionStorageCtor()?.reloadWidget();
+    const g = globalThis as { expo?: { modules?: Record<string, unknown> } };
+    return !!g.expo?.modules?.ExtensionStorage;
+  } catch {
+    return false;
+  }
+}
+
+/** 直近のスナップショット書き込み結果（設定画面の診断表示用） */
+export interface WidgetWriteDiag {
+  /** 最終書き込み時刻 epoch ms（未書き込みは null） */
+  atMs: number | null;
+  /** 書き込んだスナップショットの日付 */
+  snapshotDate: string | null;
+  /** 書き込み直後の読み戻しで同じ updatedAt が読めたか */
+  readBackOk: boolean | null;
+  /** 読み戻しで読めた updatedAt epoch ms */
+  readBackAtMs: number | null;
+  /** リロード経路が存在したか（ネイティブ関数 or ExtensionStorage） */
+  reloadPresent: boolean;
+}
+
+let lastWriteDiag: WidgetWriteDiag = {
+  atMs: null,
+  snapshotDate: null,
+  readBackOk: null,
+  readBackAtMs: null,
+  reloadPresent: false,
+};
+
+function reloadWidgets(): boolean {
+  let present = false;
+  try {
+    // 次回 .ipa 以降: DashLiveActivityModule の reloadWidgetTimelines を優先する
+    const la = liveActivityModule() as
+      | (LiveActivityModule & { reloadWidgetTimelines?: () => void })
+      | null;
+    if (la && typeof la.reloadWidgetTimelines === 'function') {
+      la.reloadWidgetTimelines();
+      present = true;
+    }
+  } catch {
+    /* ExtensionStorage へ落とす */
+  }
+  try {
+    if (extensionStorageNativePresent()) {
+      extensionStorageCtor()?.reloadWidget();
+      present = true;
+    }
   } catch {
     /* 再読込の失敗は次回書き込みで回復する */
   }
+  return present;
+}
+
+/** 書き込んだスナップショットを読み戻して一致を確かめる（失敗は診断に残す） */
+function verifySnapshotWrite(snap: WidgetSnapshot): void {
+  let readBackAtMs: number | null = null;
+  try {
+    const json = readGroupValue(SNAPSHOT_KEY);
+    if (json) {
+      const parsed = JSON.parse(json) as WidgetSnapshot;
+      readBackAtMs = parsed.updatedAtEpochMs ?? null;
+    }
+  } catch {
+    readBackAtMs = null;
+  }
+  const ok = readBackAtMs === snap.updatedAtEpochMs;
+  if (!ok) {
+    // ネイティブ経路で届いていない可能性があるため、ExtensionStorage で
+    // 全候補へ書き直してからもう一度確かめる
+    try {
+      const Ctor = extensionStorageCtor();
+      if (Ctor) {
+        for (const id of groupIDs()) {
+          try {
+            new Ctor(id).set(SNAPSHOT_KEY, JSON.stringify(snap));
+          } catch {
+            /* 片方が失敗しても他方へ書く */
+          }
+        }
+        const json = readGroupValue(SNAPSHOT_KEY);
+        if (json) {
+          const parsed = JSON.parse(json) as WidgetSnapshot;
+          readBackAtMs = parsed.updatedAtEpochMs ?? null;
+        }
+      }
+    } catch {
+      /* 診断に失敗として残る */
+    }
+  }
+  lastWriteDiag = {
+    atMs: Date.now(),
+    snapshotDate: snap.date,
+    readBackOk: readBackAtMs === snap.updatedAtEpochMs,
+    readBackAtMs,
+    reloadPresent: lastWriteDiag.reloadPresent,
+  };
 }
 
 /** ウィジェット拡張が API を呼ぶための認証を共有する（トークンは記録しない） */
@@ -338,7 +434,8 @@ async function writeSnapshot(): Promise<void> {
     );
     writeAuth();
     writeGroupValue(SNAPSHOT_KEY, JSON.stringify(snap));
-    reloadWidgets();
+    verifySnapshotWrite(snap);
+    lastWriteDiag = { ...lastWriteDiag, reloadPresent: reloadWidgets() };
     await syncBadge(snap);
     await syncLiveActivity(snap);
   } catch {
@@ -565,6 +662,63 @@ export async function syncWidgetNow(): Promise<void> {
     addDaysYmd(mondayOf(lastData?.today ?? todayJst()), 7)
   ).catch(() => false);
   await writeSnapshot();
+}
+
+/** ウィジェット側が App Group へ書く診断（次回 .ipa 以降。読めれば入れ物は一致している） */
+export interface WidgetSideDiag {
+  resolvedID?: string;
+  loadResult?: string;
+  snapshotDate?: string;
+  atEpochMs?: number;
+}
+
+/** 設定画面の診断表示用: App Group 候補・書き込み検証・ウィジェット側診断 */
+export function widgetDiag(): {
+  groupId: string;
+  candidates: string[];
+  snapshotAt: number | null;
+  snapshotDate: string | null;
+  write: WidgetWriteDiag;
+  nativeModulePresent: boolean;
+  extensionStoragePresent: boolean;
+  widgetSide: WidgetSideDiag | null;
+} {
+  let groupId = CODED_GROUP_ID;
+  try {
+    groupId = liveActivityModule()?.getResolvedAppGroupID() ?? CODED_GROUP_ID;
+  } catch {
+    /* 解決できなければコード上の ID */
+  }
+  let snapshotAt: number | null = null;
+  let snapshotDate: string | null = null;
+  try {
+    const json = readGroupValue(SNAPSHOT_KEY);
+    if (json) {
+      const snap = JSON.parse(json) as WidgetSnapshot;
+      snapshotAt = snap.updatedAtEpochMs ?? null;
+      snapshotDate = snap.date ?? null;
+    }
+  } catch {
+    snapshotAt = null;
+    snapshotDate = null;
+  }
+  let widgetSide: WidgetSideDiag | null = null;
+  try {
+    const json = readGroupValue(WIDGET_DIAG_KEY);
+    if (json) widgetSide = JSON.parse(json) as WidgetSideDiag;
+  } catch {
+    widgetSide = null;
+  }
+  return {
+    groupId,
+    candidates: groupIDs(),
+    snapshotAt,
+    snapshotDate,
+    write: lastWriteDiag,
+    nativeModulePresent: liveActivityModule() !== null,
+    extensionStoragePresent: extensionStorageNativePresent(),
+    widgetSide,
+  };
 }
 
 /** ログアウト時に呼ぶ: ウィジェットへ残りタスク・認証・保留アクションを残さない */
