@@ -447,16 +447,70 @@ struct DashSnapshot: Codable {
     return cal.date(byAdding: .day, value: 1, to: start) ?? date.addingTimeInterval(3600)
   }
 
+  /// デコード失敗時の最小限フォールバック（カウントダウンだけでも出す）
+  private struct LenientSnapshot: Codable {
+    var date: String?
+    var updatedAtEpochMs: Double?
+    var remainingCount: Int?
+    var timer: Timer?
+    var examName: String?
+    var examDateISO: String?
+  }
+
+  /// ウィジェット側の読込結果を App Group へ残す（アプリの設定診断で読む）。
+  /// アプリ側でこの診断が読めれば、入れ物（App Group）は一致している。
+  static func writeDiag(result: String, snapshotDate: String?) {
+    let diag: [String: Any] = [
+      "resolvedID": AppGroupResolver.resolvedID(),
+      "loadResult": result,
+      "snapshotDate": snapshotDate ?? "",
+      "atEpochMs": Date().timeIntervalSince1970 * 1000,
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: diag),
+          let json = String(data: data, encoding: .utf8) else {
+      return
+    }
+    for id in AppGroupResolver.candidateIDs() {
+      UserDefaults(suiteName: id)?.set(json, forKey: "dashWidgetDiag")
+    }
+  }
+
   static func load() -> DashSnapshot? {
+    var sawValue = false
     for id in AppGroupResolver.candidateIDs() {
       guard let defaults = UserDefaults(suiteName: id),
             let json = defaults.string(forKey: "dashWidgetSnapshot"),
-            let data = json.data(using: .utf8),
-            let snap = try? JSONDecoder().decode(DashSnapshot.self, from: data) else {
+            let data = json.data(using: .utf8) else {
         continue
       }
-      return snap
+      sawValue = true
+      if let snap = try? JSONDecoder().decode(DashSnapshot.self, from: data) {
+        writeDiag(result: "ok", snapshotDate: snap.date)
+        return snap
+      }
+      // 全体デコードに失敗しても、日付とカウントダウンが読めれば最小表示する
+      if let lenient = try? JSONDecoder().decode(LenientSnapshot.self, from: data),
+         let date = lenient.date {
+        writeDiag(result: "lenient", snapshotDate: date)
+        return DashSnapshot(
+          version: 3,
+          date: date,
+          updatedAtEpochMs: lenient.updatedAtEpochMs ?? 0,
+          tasks: [],
+          remainingCount: lenient.remainingCount ?? 0,
+          remainingMinutesValue: 0,
+          totalMinutesValue: 0,
+          doneMinutesValue: 0,
+          timer: lenient.timer ?? Timer(state: "idle"),
+          events: [],
+          tomorrowEvents: [],
+          dayAfterEvents: [],
+          examName: lenient.examName,
+          examDateISO: lenient.examDateISO
+        )
+      }
     }
+    writeDiag(result: sawValue ? "decodeError" : "missing", snapshotDate: nil)
     return nil
   }
 

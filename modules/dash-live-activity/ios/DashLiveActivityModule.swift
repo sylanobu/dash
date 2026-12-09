@@ -1,6 +1,7 @@
 import ActivityKit
 import ExpoModulesCore
 import Foundation
+import WidgetKit
 
 // タイマー Live Activity のブリッジ（Phase 45 + Phase 46）。
 // 経過時間はウィジェット側の timerInterval テキストが自動更新するため、
@@ -35,6 +36,12 @@ public class DashLiveActivityModule: Module {
       for id in AppGroupResolver.candidateIDs() {
         UserDefaults(suiteName: id)?.removeObject(forKey: key)
       }
+    }
+
+    // スナップショット書き込み後のタイムライン再読込。
+    // ExtensionStorage 経由のリロードに依存しないための自前経路。
+    Function("reloadWidgetTimelines") { () in
+      WidgetCenter.shared.reloadAllTimelines()
     }
 
     Function("areLiveActivitiesEnabled") { () -> Bool in

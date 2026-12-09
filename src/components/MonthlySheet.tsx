@@ -184,7 +184,7 @@ export function MonthlySheetView({
                       {r.rate == null ? '' : `${r.rate}%`}
                     </Text>
                   </View>
-                  <View style={[styles.td, styles.cRefl]}>
+                  <View style={[styles.td, styles.cRefl, styles.reflCell]}>
                     <Text style={styles.reflText}>{r.reflection}</Text>
                   </View>
                 </View>
@@ -325,7 +325,10 @@ const styles = StyleSheet.create({
   contentText: { fontSize: 14, color: INK },
   suppText: { fontSize: 14, color: FAINT },
   otherSubjectText: { fontSize: 12, color: INK, textAlign: 'center' },
-  reflText: { fontSize: 13.5, color: INK },
+  // Phase 50: 振り返りは全文表示のままコンパクト化し、上端揃えにする
+  // （長い振り返りで他のセルが中央寄せのまま下がって見えないように）
+  reflCell: { justifyContent: 'flex-start' },
+  reflText: { fontSize: 12, lineHeight: 15, color: INK },
   totalLabel: { flex: 1, alignItems: 'center' },
   totalLabelText: { fontSize: 15, fontWeight: '700', color: ORANGE_TEXT },
   totalNumText: { fontSize: 14.5, fontWeight: '700', color: ORANGE_TEXT, textAlign: 'center' },

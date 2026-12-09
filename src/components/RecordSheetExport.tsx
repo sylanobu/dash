@@ -123,8 +123,13 @@ export default function RecordSheetExport({
         const sheet = await fetchMonthlySheet(ym);
         setMonthly(sheet);
         setUnavailable(false);
+        if (sheet.error && sheet.stale) {
+          // 前回分を表示中。最新でない旨だけ伝える。
+          setErr(`最新でない可能性があります（${sheet.error.slice(0, 100)}）`);
+          return true;
+        }
         if (sheet.error) {
-          setErr('月間計画表を読み込めませんでした');
+          setErr(`月間計画表を読み込めませんでした（${sheet.error.slice(0, 100)}）`);
           return false;
         }
         return true;
@@ -146,9 +151,9 @@ export default function RecordSheetExport({
         return false;
       }
       setErr(
-        mode === 'month'
+        (mode === 'month'
           ? '月間計画表を読み込めませんでした'
-          : '記録を読み込めませんでした'
+          : '記録を読み込めませんでした') + errorReason(e)
       );
       if (mode === 'month') setMonthly(null);
       else setSheetDays(null);

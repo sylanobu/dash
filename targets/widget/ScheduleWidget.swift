@@ -43,7 +43,8 @@ struct ScheduleProvider: TimelineProvider {
     }
     dates.append(midnight)
     let entries = dates.sorted().prefix(32).map { ScheduleEntry(date: $0, snapshot: snap) }
-    completion(Timeline(entries: Array(entries), policy: .after(midnight.addingTimeInterval(3600))))
+    // アプリ側のリロードが届かなくても30分で取り直せるよう、ポリシーは短くする
+    completion(Timeline(entries: Array(entries), policy: .after(now.addingTimeInterval(1800))))
   }
 }
 

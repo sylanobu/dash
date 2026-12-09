@@ -387,6 +387,8 @@ export interface MonthlySheetResponse {
   /** 週ごとのその他欄（otherMin が 0 の週も含む全週分） */
   otherWeeks: MonthlyOtherWeek[];
   error?: string;
+  /** 取得失敗時に前回分を返した場合 true（error に理由） */
+  stale?: boolean;
 }
 
 export function fetchMonthlySheet(ym: string): Promise<MonthlySheetResponse> {

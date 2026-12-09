@@ -35,7 +35,9 @@ struct DashProvider: TimelineProvider {
       DashEntry(date: now, snapshot: snap),
       DashEntry(date: midnight, snapshot: snap),
     ]
-    completion(Timeline(entries: entries, policy: .after(midnight.addingTimeInterval(3600))))
+    // アプリ側のリロードが届かなくても30分で取り直せるよう、ポリシーは短くする
+    // （深夜0時のエントリで日付切替は維持）
+    completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(1800))))
   }
 }
 

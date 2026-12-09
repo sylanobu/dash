@@ -73,6 +73,15 @@ import { WEEK, addDays, parseYmd } from '../lib/date';
  *           日次振り返りDBの「評価」に保存値があればそれを使い、無い場合
  *           だけ従来の自動判定（タスク完了率）にフォールバックする。
  *           週の○△×（フッター）も同じ規則（週間記録DBの「評価」優先）。
+ *           Phase 50（ユーザー指示 2026-12-10）: シートは画像として書き出
+ *           されるため振り返りは全文表示（省略・スクロールなし）。振り返り
+ *           は帯の右側の列で、長いと行全体の高さが伸びるが、帯の内部では
+ *           伸ばしていいのは「記録」部分（記録ラベル段＋セッションバー）
+ *           の余白だけ。時間軸と予定ストリップは帯の下端に固定し、位置・
+ *           高さとも振り返りの長さで変わらない（右列が伸びる分は記録
+ *           ラベル段の上の余白として吸収される）。あわせて振り返り欄を
+ *           コンパクト化（メモ 8.5→8px、○△× 25→21px、余白を絞る）。
+ *           先生用ページ（Worker tpWeeklyHtml）も同一仕様。
  *   末尾: ★1週間の振り返り（週間記録DBの保存値、無ければ空欄）|
  *         ■1週間の合計学習時間（ ◯ ）時間 + ○△×。
  *         様式の「■担任コメント欄」「担任印」はユーザー指示（2026-12-05）で
@@ -105,19 +114,23 @@ export interface BandLifeSpan {
   sleep: boolean;
 }
 
-/** 帯の背景の塗り区間（重なりを和集合にマージ済み・単一の薄さで描く） */
+/** 帯の背景の塗り区間（行ごとに重なりを和集合にマージ済み・単一の薄さで描く） */
 export interface BandLifeFill {
   startMin: number;
   endMin: number;
+  /** ストリップの行（0=上、1=下）。Phase 49: 重なる予定は2行に分ける */
+  lane: number;
 }
 
-/** 背景スパンの予定名ラベル（帯の上部・固定1段に配置済み） */
+/** 背景スパンの予定名ラベル（ストリップの行ごとに配置済み） */
 export interface BandLifeLabel {
   /** ラベル左端（帯軸の分）= スパンの開始位置 */
   startMin: number;
   title: string;
-  /** ラベルの表示幅（帯軸の分）。次のスパンの開始までに収まるよう制限する */
+  /** ラベルの表示幅（帯軸の分）。同じ行の次のスパンの開始までに収まるよう制限する */
   widthMin: number;
+  /** ストリップの行（0=上、1=下） */
+  lane: number;
 }
 
 export interface SheetRow {
@@ -136,12 +149,14 @@ export interface SheetRow {
   sleepMin: number | null;
   /** 背景スパン（生活カレンダー全件、軸座標、元のイベント単位） */
   life: BandLifeSpan[];
-  /** 背景の塗り区間（life を和集合にマージ済み） */
+  /** 背景の塗り区間（life を行ごとに和集合にマージ済み） */
   lifeBg: BandLifeFill[];
-  /** 切り替わりの境界位置（元のスパンの開始・終了、帯軸の分、重複なし） */
-  lifeEdges: number[];
-  /** 予定名ラベル（life から生成、レーン割り当て済み） */
+  /** 切り替わりの境界位置（行ごと。元のスパンの開始・終了、帯軸の分、重複なし） */
+  lifeEdges: { min: number; lane: number }[];
+  /** 予定名ラベル（life から生成、行割り当て済み） */
   lifeLabels: BandLifeLabel[];
+  /** ストリップの行数（1 または 2） */
+  lifeLanes: number;
   sessions: BandSession[];
   tasksDone: number;
   tasksTotal: number;
@@ -169,30 +184,58 @@ const LIFE_LABEL_BOX_MIN = 195; // 予定名ラベルの最大幅（帯軸の分
  * 背景スパンの塗り区間を和集合にマージする。重なる・接するスパンを
  * 1区間にまとめ、半透明の塗りが重なって濃くなるのを防ぐ（Phase 23）。
  */
-function mergeLifeSpans(spans: BandLifeSpan[]): BandLifeFill[] {
+/**
+ * Phase 49（ユーザー指示 2026-12-09）: 予定が重なる時はストリップを
+ * 2行にし、重なった予定を上下の行に分けて表示する。段割りは開始順の
+ * 貪欲法（空いている段へ、両方塞がっていたら早く終わる段へ）。
+ * 先生用ページ（Worker の tpAssignLifeLanes）と同一仕様。
+ */
+function assignLifeLanes(spans: BandLifeSpan[]): (BandLifeSpan & { lane: number })[] {
+  const sorted = [...spans].sort(
+    (a, b) => a.startMin - b.startMin || a.endMin - b.endMin
+  );
+  const laneEnds: number[] = [];
+  return sorted.map((s) => {
+    let lane = laneEnds.findIndex((end) => end <= s.startMin);
+    if (lane < 0) {
+      if (laneEnds.length < 2) lane = laneEnds.length;
+      else lane = laneEnds[0] <= laneEnds[1] ? 0 : 1;
+    }
+    laneEnds[lane] = Math.max(laneEnds[lane] || 0, s.endMin);
+    return { ...s, lane };
+  });
+}
+
+function mergeLifeSpans(spans: (BandLifeSpan & { lane: number })[]): BandLifeFill[] {
   const sorted = [...spans].sort(
     (a, b) => a.startMin - b.startMin || a.endMin - b.endMin
   );
   const out: BandLifeFill[] = [];
   for (const s of sorted) {
-    const last = out[out.length - 1];
+    const last = [...out].reverse().find((o) => o.lane === s.lane);
     if (last && s.startMin <= last.endMin) {
       if (s.endMin > last.endMin) last.endMin = s.endMin;
     } else {
-      out.push({ startMin: s.startMin, endMin: s.endMin });
+      out.push({ startMin: s.startMin, endMin: s.endMin, lane: s.lane });
     }
   }
   return out;
 }
 
-/** 元のスパンの開始・終了から境界位置の一覧を作る（帯の両端は除く） */
-function lifeEdgeMinutes(spans: BandLifeSpan[]): number[] {
-  const set = new Set<number>();
+/** 元のスパンの開始・終了から境界位置の一覧を行ごとに作る（帯の両端は除く） */
+function lifeEdgeMinutes(spans: (BandLifeSpan & { lane: number })[]): { min: number; lane: number }[] {
+  const seen = new Set<string>();
+  const out: { min: number; lane: number }[] = [];
   for (const s of spans) {
-    if (s.startMin > 0 && s.startMin < 1440) set.add(s.startMin);
-    if (s.endMin > 0 && s.endMin < 1440) set.add(s.endMin);
+    for (const min of [s.startMin, s.endMin]) {
+      if (min <= 0 || min >= 1440) continue;
+      const key = `${s.lane}:${min}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ min, lane: s.lane });
+    }
   }
-  return [...set].sort((a, b) => a - b);
+  return out.sort((a, b) => a.min - b.min);
 }
 
 /** ●（就寝）と尻尾ラベルの重なりを避けるため、ラベルを ● の後ろへずらす量 */
@@ -212,7 +255,7 @@ const MARKER_CLEAR_MIN = 26;
  *   ラベルを ● のすぐ後ろへずらして「● 睡眠」と読める並びにする。
  */
 function assignLifeLabels(
-  spans: BandLifeSpan[],
+  spans: (BandLifeSpan & { lane: number })[],
   sleepMin: number | null
 ): BandLifeLabel[] {
   const sorted = [...spans].sort(
@@ -232,13 +275,13 @@ function assignLifeLabels(
         1440 - 30
       );
     }
-    const next = sorted.find((o) => o.startMin > s.startMin);
+    const next = sorted.find((o) => o.lane === s.lane && o.startMin > s.startMin);
     const limit = next ? next.startMin : 1440;
     const widthMin = Math.max(
       1,
       Math.min(LIFE_LABEL_BOX_MIN, limit - startMin, 1440 - startMin)
     );
-    return { startMin, title: s.title, widthMin };
+    return { startMin, title: s.title, widthMin, lane: s.lane };
   });
 }
 
@@ -329,6 +372,7 @@ export function buildSheetRows(
     }
 
     const sleepMin = axisMinFromTimeText(sd?.sleep || '');
+    const lanedLife = assignLifeLanes(life);
     rows.push({
       date: d,
       mdLabel: `${dt.getMonth() + 1}月${dt.getDate()}日`,
@@ -340,9 +384,10 @@ export function buildSheetRows(
       wakeMin: axisMinFromTimeText(sd?.wake || ''),
       sleepMin,
       life,
-      lifeBg: mergeLifeSpans(life),
-      lifeEdges: lifeEdgeMinutes(life),
-      lifeLabels: assignLifeLabels(life, sleepMin),
+      lifeBg: mergeLifeSpans(lanedLife),
+      lifeEdges: lifeEdgeMinutes(lanedLife),
+      lifeLabels: assignLifeLabels(lanedLife, sleepMin),
+      lifeLanes: lanedLife.reduce((m, s) => Math.max(m, s.lane + 1), 1),
       sessions: rawSessions.sort((a, b) => a.startMin - b.startMin),
       tasksDone: dayTasks.filter((t) => t.done).length,
       tasksTotal: dayTasks.length,
@@ -368,7 +413,11 @@ export function buildSheetRows(
    ▲起床/●就寝は、軸の下のコンパクトなストリップの中に収める。
    バーの左端 = 開始・右端 = 終了ちょうど。ラベルは黒で、開始端
    アンカー＋実測幅で重なる分だけ段ずらし（Phase 39 の配置規則を
-   維持、帯の高さは段数分伸びる）。
+   維持、帯の自然高さは段数分伸びる）。
+   Phase 50: 帯はセルの高さいっぱいに広がり、時間軸と予定ストリップは
+   下端に固定する。行が高くなった分（右列の振り返りが長い等）は記録
+   ラベル段の上の余白として吸収され、時間軸・予定ストリップの位置と
+   高さは変わらない。
    先生用ページ（Worker の tpBandHtml）と同一仕様。 */
 const BAND_W_PX = 954; // 帯の設計幅（ラベル幅の px 見積もり専用。配置は %）。
 // 実測: シート 1344 − 左右パディング 72 − 表の枠 − 列幅合計 298 − セルの
@@ -424,17 +473,34 @@ function DayBand({ row }: { row: SheetRow }) {
   // 段0が最下段）→ 記録バー（軸のすぐ上）→ 時間軸＋目盛り＋時刻数字 →
   // 予定ストリップ（塗り・予定名・▲●）。段が増えるとバー以下が下がり、
   // 帯の高さが伸びる。
-  const labelTop = (lane: number) => LABEL_TOP0 + (maxLane - lane) * LANE_STEP;
+  // Phase 50: 帯はセルの高さいっぱいに広がり、時間軸と予定ストリップは
+  // 帯の下端に固定する。右列の振り返りが長くて行が高くなった分は、
+  // 記録ラベル段の上の余白（dy）として吸収され、時間軸・予定ストリップ
+  // の位置と高さは変わらない（記録バーは軸のすぐ上に付いて下端側へ寄る）。
+  const [availH, setAvailH] = React.useState(0);
+  const naturalStripTop =
+    LABEL_TOP0 + maxLane * LANE_STEP + SESS_LABEL_LH + 2 + BAR_H + 2 + 18;
+  const stripRowH = row.lifeLanes > 1 ? 10.5 : STRIP_H; // 2行の時は1行10.5px
+  const stripH = stripRowH * row.lifeLanes;
+  const naturalH = naturalStripTop + stripH;
+  const dy = Math.max(0, availH - naturalH);
+  const labelTop = (lane: number) =>
+    LABEL_TOP0 + (maxLane - lane) * LANE_STEP + dy;
   const barTop = labelTop(0) + SESS_LABEL_LH + 2;
   const barBottom = barTop + BAR_H;
   const axisY = barBottom + 2; // 軸の中心（バーは軸のすぐ上）
   const hourTop = axisY + 5; // 時刻数字（目盛りの下）
   const stripTop = axisY + 18; // 予定ストリップ（時刻数字の下）
-  const lifeTop = stripTop + 1.5;
-  const markTop = stripTop + 0.5; // ▲● の中心は予定名の中心と揃える
-  const bandH = stripTop + STRIP_H;
+  const lifeTop = (lane: number) => stripTop + lane * stripRowH + 1.5;
+  const markTop = stripTop + 0.5; // ▲● は1行目の予定名の中心と揃える
   return (
-    <View testID={`band-${row.date}`} style={[styles.band, { height: bandH }]}>
+    <View
+      testID={`band-${row.date}`}
+      // minHeight で帯の自然高さを保証し、行の高さがそれ未満に潰れない
+      // ようにする（flex: 1 でセルの高さいっぱいに広がる）
+      style={[styles.band, { minHeight: naturalH }]}
+      onLayout={(e) => setAvailH(e.nativeEvent.layout.height)}
+    >
       {/* 予定ストリップの背景（生活カレンダー全件）: 軸の下のストリップ内
           だけに薄く敷く（Phase 41。以前は帯全体）。塗りは和集合に
           マージ済みの区間なので、重なった部分だけ濃くなることはなく、
@@ -445,8 +511,8 @@ function DayBand({ row }: { row: SheetRow }) {
           testID={`band-life-${row.date}-${i}`}
           style={{
             position: 'absolute',
-            top: stripTop,
-            height: STRIP_H,
+            top: stripTop + s.lane * stripRowH,
+            height: stripRowH,
             left: PCT(s.startMin),
             width: PCT(s.endMin - s.startMin),
             backgroundColor: 'rgba(100, 116, 139, 0.10)',
@@ -455,15 +521,15 @@ function DayBand({ row }: { row: SheetRow }) {
       ))}
       {/* 切り替わりの境界（元のスパンの開始・終了に細い縦線を控えめに。
           塗りの均一さは保ったまま、どこで予定が切り替わるかだけ示す） */}
-      {row.lifeEdges.map((min, i) => (
+      {row.lifeEdges.map((e, i) => (
         <View
           key={`edge${i}`}
           testID={`band-life-edge-${row.date}-${i}`}
           style={{
             position: 'absolute',
-            top: stripTop,
-            height: STRIP_H,
-            left: PCT(min),
+            top: stripTop + e.lane * stripRowH,
+            height: stripRowH,
+            left: PCT(e.min),
             marginLeft: -0.5,
             width: 1,
             backgroundColor: 'rgba(100, 116, 139, 0.32)',
@@ -570,7 +636,7 @@ function DayBand({ row }: { row: SheetRow }) {
             position: 'absolute',
             left: PCT(l.startMin),
             width: PCT(l.widthMin),
-            top: lifeTop,
+            top: lifeTop(l.lane),
             fontSize: 7,
             lineHeight: 9,
             fontWeight: '600',
@@ -704,6 +770,42 @@ function EvalMarks({
 
 export const SHEET_WIDTH = 1344; // Phase 39: 1280 → 1344（帯の拡大分）
 
+/**
+ * 1日分の行（Phase 50）。
+ * 振り返りは帯の右側の列で全文表示する。振り返りが長いと行の高さが
+ * 伸びるが、帯の内部では時間軸と予定ストリップが下端に固定され、
+ * 伸びた分は記録ラベル段の上の余白として吸収される（DayBand 参照）。
+ * 帯側のセルは行の高さいっぱいに伸び、帯がその高さを受け取る。
+ */
+function DayRow({ r }: { r: SheetRow }) {
+  return (
+    <View style={styles.tr}>
+      <View style={[styles.td, styles.cDate, styles.tdFirst]}>
+        <Text style={styles.dateText}>{r.mdLabel}</Text>
+      </View>
+      <View style={[styles.td, styles.cDow]}>
+        <Text style={styles.dowText}>{r.dow}</Text>
+      </View>
+      <View testID={`deadlines-${r.date}`} style={[styles.td, styles.cDue]}>
+        <Text style={styles.dueText}>{r.deadlines}</Text>
+      </View>
+      <View style={[styles.td, styles.cBand, styles.bandCell]}>
+        <DayBand row={r} />
+      </View>
+      <View
+        testID={`refl-${r.date}`}
+        style={[styles.td, styles.cRefl, styles.reflCell]}
+      >
+        <Text style={styles.hoursText}>
+          学習時間（{fmtSheetHours(r.minutes)}）時間
+        </Text>
+        <EvalMarks value={r.reflection} date={r.date} />
+        {r.memo ? <Text style={styles.memoText}>{r.memo}</Text> : null}
+      </View>
+    </View>
+  );
+}
+
 export function RecordSheetView({
   weekly,
   rows,
@@ -781,35 +883,7 @@ export function RecordSheetView({
         </View>
 
         {rows.map((r) => (
-          <View key={r.date} style={styles.tr}>
-            <View style={[styles.td, styles.cDate, styles.tdFirst]}>
-              <Text style={styles.dateText}>{r.mdLabel}</Text>
-            </View>
-            <View style={[styles.td, styles.cDow]}>
-              <Text style={styles.dowText}>{r.dow}</Text>
-            </View>
-            <View
-              testID={`deadlines-${r.date}`}
-              style={[styles.td, styles.cDue]}
-            >
-              <Text style={styles.dueText}>{r.deadlines}</Text>
-            </View>
-            <View style={[styles.td, styles.cBand, styles.bandCell]}>
-              <DayBand row={r} />
-            </View>
-            <View
-              testID={`refl-${r.date}`}
-              style={[styles.td, styles.cRefl]}
-            >
-              <Text style={styles.hoursText}>
-                学習時間（{fmtSheetHours(r.minutes)}）時間
-              </Text>
-              <EvalMarks value={r.reflection} date={r.date} />
-              {r.memo ? (
-                <Text style={styles.memoText}>{r.memo}</Text>
-              ) : null}
-            </View>
-          </View>
+          <DayRow key={r.date} r={r} />
         ))}
 
         {/* フッター（担任コメント欄・担任印はユーザー指示で置かない） */}
@@ -839,7 +913,8 @@ export function RecordSheetView({
 const INK = '#141820';
 const LINE = '#9AA7B8';
 const HEAD_BG = '#D7F0C8';
-const BAND_H = 47.5; // 帯の基本の高さ（1段時。DayBand が段数分だけ伸ばした高さを上書きする）
+// 帯の高さはセルの高さに追従する（Phase 50: 時間軸・予定ストリップは
+// 下端固定、記録ラベル段の上の余白だけが伸縮する。DayBand 参照）
 
 const styles = StyleSheet.create({
   sheet: {
@@ -896,7 +971,9 @@ const styles = StyleSheet.create({
     minHeight: 40,
   },
   trHead: { backgroundColor: HEAD_BG, borderTopWidth: 0, minHeight: 34 },
-  trFoot: { minHeight: 92 },
+  trFoot: { minHeight: 80 },
+  /* 振り返りセル: 上下パディングはコンパクト化で 6 → 4（Phase 50） */
+  reflCell: { paddingVertical: 4 },
   td: {
     paddingHorizontal: 6,
     paddingVertical: 6,
@@ -920,41 +997,44 @@ const styles = StyleSheet.create({
   },
   dowText: { fontSize: 13, color: INK },
   bandCell: { paddingHorizontal: 8, paddingVertical: 4 },
-  hoursText: { fontSize: 10.5, color: INK, textAlign: 'center' },
-  memoText: { fontSize: 8.5, lineHeight: 12, color: INK, marginTop: 4 },
+  // Phase 50: 振り返り欄のコンパクト化（全文表示は維持し、文字・余白を絞る）
+  hoursText: { fontSize: 10, lineHeight: 12, color: INK, textAlign: 'center' },
+  memoText: { fontSize: 8, lineHeight: 10.5, color: INK, marginTop: 2 },
   marksRow: {
     flexDirection: 'row',
     justifyContent: 'space-around',
     alignItems: 'center',
-    marginTop: 3,
+    marginTop: 2,
   },
   markWrap: {
-    width: 25,
-    height: 25,
-    borderRadius: 13,
+    width: 21,
+    height: 21,
+    borderRadius: 11,
     borderWidth: 1.5,
     borderColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center',
   },
   markWrapBig: {
-    width: 25,
-    height: 25,
-    borderRadius: 13,
+    width: 21,
+    height: 21,
+    borderRadius: 11,
     borderWidth: 1.5,
     borderColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center',
   },
   markSelected: { borderColor: INK },
-  markText: { fontSize: 15, color: INK, lineHeight: 18 },
-  markTextBig: { fontSize: 15, color: INK, lineHeight: 18 },
+  markText: { fontSize: 13, color: INK, lineHeight: 15 },
+  markTextBig: { fontSize: 13, color: INK, lineHeight: 15 },
   // 担任欄を置かない分、振り返りを flex で広げ、合計欄も広めに取る
   footReview: { flex: 1, backgroundColor: HEAD_BG },
   footTotal: { width: 240 },
   footLabel: { fontSize: 11.5, fontWeight: '700', color: INK },
-  footReviewText: { fontSize: 10, lineHeight: 15, color: INK, marginTop: 6 },
+  footReviewText: { fontSize: 9, lineHeight: 12.5, color: INK, marginTop: 4 },
   footTotalLabel: { fontSize: 10.5, fontWeight: '700', color: INK },
-  /* 帯（Phase 41: 中身は DayBand が絶対配置 View で描く。ここは外枠だけ） */
-  band: { height: BAND_H, width: '100%', position: 'relative' },
+  /* 帯（Phase 41: 中身は DayBand が絶対配置 View で描く。ここは外枠だけ。
+     Phase 50: 高さはセルの高さいっぱい（flex: 1）で、DayBand が実測して
+     時間軸・予定ストリップを下端に固定する） */
+  band: { flex: 1, width: '100%', position: 'relative' },
 });

@@ -8,7 +8,10 @@
       "policy": "sdkVersion"
     },
     "updates": {
-      "url": "https://u.expo.dev/aee94641-967b-4488-930a-dc763c180920"
+      "url": "https://u.expo.dev/aee94641-967b-4488-930a-dc763c180920",
+      "requestHeaders": {
+        "expo-channel-name": "preview"
+      }
     },
     "orientation": "portrait",
     "icon": "./assets/icon.png",
