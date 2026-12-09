@@ -501,6 +501,48 @@ struct DashStaleView: View {
 /// 要素ごとにマスクすると判定枠のはみ出し等がマスク外に残って
 /// 不自然になるため（2026-12-09 本人指摘）。マスクは見た目だけに
 /// 効かせ、タップ判定は消さない（フェード域の可視部分は判定を残す）。
+/// 部分行を溶かすグラデーション（B）。フェードは最後の完全行の直後
+/// （fadeStart）から始まり、カード下端で完全透明になる。グラデーション
+/// 長は部分行の全高を確保し最低30ptとする: 表示区間（segment）が
+/// 30pt未満の場合は、部分行の先頭ですでに segment/30 の不透明度から
+/// 始めることで、行の途中で硬く切れずグラデーションの中で溶け切る
+/// （2026-12-09 ラウンド4: 部分行が文字の真ん中でスライスされる欠陥の修正）。
+func dissolveGradient(total: CGFloat, fadeStart: CGFloat) -> LinearGradient {
+  let total = max(total, 1)
+  let start = max(0, min(fadeStart, total))
+  let segment = total - start
+  let minLength: CGFloat = 30
+  if segment >= minLength {
+    return LinearGradient(
+      stops: [
+        .init(color: .black, location: 0),
+        .init(color: .black, location: start / total),
+        .init(color: .clear, location: 1),
+      ],
+      startPoint: .top, endPoint: .bottom
+    )
+  }
+  let startAlpha = max(0, min(1, segment / minLength))
+  if start <= 0 {
+    return LinearGradient(
+      stops: [
+        .init(color: .black.opacity(startAlpha), location: 0),
+        .init(color: .clear, location: 1),
+      ],
+      startPoint: .top, endPoint: .bottom
+    )
+  }
+  return LinearGradient(
+    stops: [
+      .init(color: .black, location: 0),
+      .init(color: .black, location: start / total),
+      .init(color: .black.opacity(startAlpha), location: start / total),
+      .init(color: .clear, location: 1),
+    ],
+    startPoint: .top, endPoint: .bottom
+  )
+}
+
 struct DissolvingList<Row: View>: View {
   var rows: [DashSnapshot.RecentCompleted]
   var rowHeight: CGFloat = 26
@@ -537,19 +579,12 @@ struct DissolvingList<Row: View>: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .compositingGroup()
     .frame(height: vp, alignment: .topLeading)
-    .clipped()
     .mask(
       truncated
-        ? LinearGradient(
-            stops: [
-              .init(color: .black, location: 0),
-              .init(color: .black, location: min(1, fadeStart / vp)),
-              .init(color: .clear, location: 1),
-            ],
-            startPoint: .top, endPoint: .bottom
-          )
+        ? dissolveGradient(total: vp, fadeStart: fadeStart)
         : LinearGradient(colors: [.black, .black], startPoint: .top, endPoint: .bottom)
     )
+    .clipped()
     .compositingGroup()
   }
 }
@@ -571,17 +606,8 @@ struct BottomDissolve: ViewModifier {
         .frame(maxWidth: .infinity, alignment: .leading)
         .compositingGroup()
         .frame(height: totalHeight, alignment: .topLeading)
+        .mask(dissolveGradient(total: totalHeight, fadeStart: fadeStart))
         .clipped()
-        .mask(
-          LinearGradient(
-            stops: [
-              .init(color: .black, location: 0),
-              .init(color: .black, location: max(0, min(1, fadeStart / totalHeight))),
-              .init(color: .clear, location: 1),
-            ],
-            startPoint: .top, endPoint: .bottom
-          )
-        )
         .compositingGroup()
     } else {
       content

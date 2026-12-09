@@ -372,11 +372,14 @@ struct CountdownMediumView: View {
                 Text(actual)
                   .font(.system(size: 30, weight: .semibold).monospacedDigit())
                   .foregroundStyle(DashColor.ink)
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.7)
               }
               Spacer(minLength: 4)
               Text("\(snap.doneCountValue)件完了")
                 .font(.system(size: 12))
                 .foregroundStyle(DashColor.slate)
+                .lineLimit(1)
             }
             .frame(height: 35, alignment: .leading)
           }
