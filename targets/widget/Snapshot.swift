@@ -362,6 +362,14 @@ struct DashSnapshot: Codable {
     return "\(c.month ?? 0)月\(c.day ?? 0)日（\(dow)）"
   }
 
+  /// 「12/10」形式の日付（予定小の明日見出し用。2026-12-09 本人指示）
+  static func slashDateText(_ date: Date) -> String {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+    let c = cal.dateComponents([.month, .day], from: date)
+    return "\(c.month ?? 0)/\(c.day ?? 0)"
+  }
+
   /// 「M/D(曜)」の短い日付（明日の見出し用）
   static func shortDateText(_ date: Date) -> String {
     var cal = Calendar(identifier: .gregorian)

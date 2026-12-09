@@ -54,6 +54,8 @@ final class RenderTests: XCTestCase {
     }
     .frame(width: size.width, height: size.height)
     .clipShape(RoundedRectangle(cornerRadius: dark ? 0 : 24))
+    // ロック画面アクセサリは暗い地＋ダーク配色で描き、透過で見えない状態を避ける
+    .environment(\.colorScheme, dark ? .dark : .light)
 
     let renderer = ImageRenderer(content: content)
     renderer.scale = 3
@@ -103,7 +105,8 @@ final class RenderTests: XCTestCase {
     tomorrowEvents: [DashSnapshot.Event] = [],
     dayAfterEvents: [DashSnapshot.Event] = [],
     stale: Bool = false,
-    examDate: String = "2027-01-17"
+    examDate: String = "2027-01-17",
+    recentCompleted: [DashSnapshot.RecentCompleted]? = nil
   ) -> DashSnapshot {
     var snap = DashSnapshot(
       version: 3,
@@ -117,7 +120,7 @@ final class RenderTests: XCTestCase {
       doneCount: 0,
       actualMinutesTodayValue: 95,
       hasActualMinutes: true,
-      recentCompleted: [
+      recentCompleted: recentCompleted ?? [
         DashSnapshot.RecentCompleted(id: "t1", title: "場合の数 1-5", material: "青チャートIA", elapsedMinutesValue: 28),
         DashSnapshot.RecentCompleted(id: "t0", title: "THEME 24", material: "解釈ポラリス1", elapsedMinutesValue: 22),
         DashSnapshot.RecentCompleted(id: "t-1", title: "1-10", material: "基礎英作文", elapsedMinutesValue: 18),
@@ -234,10 +237,13 @@ final class RenderTests: XCTestCase {
   func testTaskWidgets() throws {
     let now = Date()
     let idle = DashSnapshot.Timer(state: "idle")
-    let running = snapshot(timer: runningTimer(), tasks: sampleTasks)
-    let paused = snapshot(timer: pausedTimer(), tasks: sampleTasks)
-    let normal = snapshot(timer: idle, tasks: sampleTasks)
-    let allDone = snapshot(timer: idle, tasks: sampleTasks.map { var t = $0; t.done = true; t.overdue = false; return t })
+    let running = snapshot(timer: runningTimer(), tasks: sampleTasks, events: sampleEvents, tomorrowEvents: sampleTomorrowEvents)
+    let paused = snapshot(timer: pausedTimer(), tasks: sampleTasks, events: sampleEvents, tomorrowEvents: sampleTomorrowEvents)
+    let normal = snapshot(timer: idle, tasks: sampleTasks, events: sampleEvents, tomorrowEvents: sampleTomorrowEvents)
+    let manyCompleted = (0..<8).map { i in
+      DashSnapshot.RecentCompleted(id: "c\(i)", title: "完了タスク\(i + 1)", material: "教材\(i + 1)", elapsedMinutesValue: Double(10 + i * 3))
+    }
+    let allDone = snapshot(timer: idle, tasks: sampleTasks.map { var t = $0; t.done = true; t.overdue = false; return t }, recentCompleted: manyCompleted)
     let empty = snapshot(timer: idle, tasks: [])
     let stale = snapshot(timer: idle, tasks: sampleTasks, stale: true)
 
@@ -392,7 +398,7 @@ final class RenderTests: XCTestCase {
       )
       let expanded = VStack(alignment: .leading, spacing: 10) {
         HStack(spacing: 6) {
-          LiveDot(paused: s.isPaused)
+          TimerStateGlyph(paused: s.isPaused)
           OneLineTitle(material: "解釈ポラリス1", content: "THEME 25", size: 15, weight: .semibold, color: .white)
           Spacer()
           ElapsedText(state: s)
@@ -406,11 +412,7 @@ final class RenderTests: XCTestCase {
       try render(expanded, size: CGSize(width: 338, height: 160), name: "liveactivity-expanded-\(tag)", dark: true)
 
       let compact = HStack(spacing: 6) {
-        if s.isPaused {
-          Image(systemName: "pause.fill").font(.system(size: 12)).foregroundStyle(.gray)
-        } else {
-          LiveDot(paused: false, size: 8)
-        }
+        TimerStateGlyph(paused: s.isPaused)
         ElapsedText(state: s)
           .font(.system(size: 13).monospacedDigit())
           .foregroundStyle(s.isPaused ? Color.gray : Color.white)

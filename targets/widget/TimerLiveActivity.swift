@@ -6,7 +6,7 @@ import WidgetKit
 // 学習タイマーの Live Activity（Phase 48 で最終仕様 v2 へ全面改訂）。
 // ロック画面は明るい地（#EDF1F5）、●＋「教材│内容」1行、経過34pt左下、
 // ❚❚■ 40pt右下。統計は出さない。■は記録終了のみ（完了ボタンなし）。
-// 一時停止中は経過を灰色で凍結し ▶■ と「一時停止中」を青で出す。
+// 一時停止中は経過を灰色で凍結し、青い❚❚記号と▶■で示す（文字は出さない）。
 // Dynamic Island 展開は黒地でロック画面を再現（カメラ帯の下）。
 // サーバープッシュは使わない（無料 Personal Team の制約）。
 
@@ -25,7 +25,7 @@ struct TimerLiveActivityWidget: Widget {
       DynamicIsland {
         DynamicIslandExpandedRegion(.leading) {
           HStack(spacing: 6) {
-            LiveDot(paused: context.state.isPaused)
+            TimerStateGlyph(paused: context.state.isPaused)
             OneLineTitle(
               material: context.attributes.taskName == nil ? "" : context.attributes.materialName,
               content: context.attributes.taskName ?? context.attributes.materialName,
@@ -45,13 +45,7 @@ struct TimerLiveActivityWidget: Widget {
           TimerExpandedBottomView(state: context.state)
         }
       } compactLeading: {
-        if context.state.isPaused {
-          Image(systemName: "pause.fill")
-            .font(.system(size: 12))
-            .foregroundStyle(.gray)
-        } else {
-          LiveDot(paused: false, size: 8)
-        }
+        TimerStateGlyph(paused: context.state.isPaused)
       } compactTrailing: {
         ElapsedText(state: context.state)
           .font(.system(size: 13).monospacedDigit())
@@ -76,7 +70,8 @@ struct TimerLockScreenView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 6) {
-        LiveDot(paused: state.isPaused, size: 9)
+        // 一時停止中は灰色ポチではなく青い❚❚記号、「一時停止中」の文字は出さない
+        TimerStateGlyph(paused: state.isPaused, dotSize: 9)
         OneLineTitle(
           material: taskName == nil ? "" : materialName,
           content: taskName ?? materialName,
@@ -85,19 +80,16 @@ struct TimerLockScreenView: View {
           materialDimmed: false
         )
         Spacer(minLength: 4)
-        if state.isPaused {
-          Text("一時停止中")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(DashColor.blue)
-        }
       }
-      HStack(alignment: .bottom, spacing: 8) {
+      .frame(height: 20)
+      HStack(alignment: .center, spacing: 8) {
         ElapsedText(state: state)
           .font(.system(size: 34, weight: .semibold).monospacedDigit())
           .foregroundStyle(state.isPaused ? DashColor.faint : DashColor.ink)
         Spacer(minLength: 0)
         ActivityButtons(state: state, size: 40)
       }
+      .frame(height: 44)
     }
   }
 }
@@ -107,15 +99,10 @@ struct TimerExpandedBottomView: View {
   var state: TimerActivityAttributes.ContentState
 
   var body: some View {
-    HStack(alignment: .bottom, spacing: 8) {
+    HStack(alignment: .center, spacing: 8) {
       ElapsedText(state: state)
         .font(.system(size: 28, weight: .semibold).monospacedDigit())
         .foregroundStyle(state.isPaused ? Color.gray : Color.white)
-      if state.isPaused {
-        Text("一時停止中")
-          .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(DashColor.blue)
-      }
       Spacer(minLength: 0)
       ActivityButtons(state: state, size: 36, onDark: true)
     }

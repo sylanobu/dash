@@ -57,7 +57,8 @@ struct GlassCard<Content: View>: View {
   }
 }
 
-/// 計測ドット（計測中=朱、一時停止=灰）
+/// 計測ドット（計測中=朱）。一時停止中は灰色ポチを使わず
+/// PauseGlyph（青い❚❚）で示す（2026-12-09 本人指示、全画面共通）。
 struct LiveDot: View {
   var paused: Bool
   var size: CGFloat = 8
@@ -66,6 +67,45 @@ struct LiveDot: View {
     Circle()
       .fill(paused ? DashColor.faint : DashColor.vermilion)
       .frame(width: size, height: size)
+  }
+}
+
+/// 一時停止記号（青い❚❚）。SF Symbol の pause.fill は状態ごとに
+/// 実寸が変わってタスク名がズレるため、固定寸法の描画にする。
+struct PauseGlyph: View {
+  var color: Color = DashColor.blue
+  var barWidth: CGFloat = 4
+  var barHeight: CGFloat = 14
+  var gap: CGFloat = 3
+
+  var body: some View {
+    HStack(spacing: gap) {
+      RoundedRectangle(cornerRadius: 1).fill(color).frame(width: barWidth, height: barHeight)
+      RoundedRectangle(cornerRadius: 1).fill(color).frame(width: barWidth, height: barHeight)
+    }
+  }
+}
+
+/// 状態アイコンの固定スロット。計測中（朱ドット）と一時停止中
+/// （青い❚❚）でスロット幅を変えず、後続のタスク名の x 位置を
+/// 状態によらず固定する。
+struct TimerStateGlyph: View {
+  var paused: Bool
+  var slotWidth: CGFloat = 16
+  var dotSize: CGFloat = 8
+  var glyphColor: Color = DashColor.blue
+
+  var body: some View {
+    ZStack {
+      if paused {
+        PauseGlyph(color: glyphColor)
+      } else {
+        Circle()
+          .fill(DashColor.vermilion)
+          .frame(width: dotSize, height: dotSize)
+      }
+    }
+    .frame(width: slotWidth, height: 16)
   }
 }
 
@@ -238,29 +278,34 @@ struct OneLineTitle: View {
   }
 }
 
-/// 統計の2行形（完了／実績。ラベル10pt・数値11.5pt）
+/// 統計の2行形（完了／実績。ラベル10pt・数値11.5pt）。
+/// 2行とも高さ14pt固定・ベースライン揃えで、横のボタンと
+/// 上下中央軸が揃うよう全体の高さを30ptに固定する。
 struct StatsTwoLines: View {
   var snap: DashSnapshot
   var now: Date
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 1) {
+    VStack(alignment: .leading, spacing: 2) {
       statsRow(label: "完了", value: "\(snap.doneCountValue)件")
       if let actual = snap.actualText(at: now) {
         statsRow(label: "実績", value: actual)
       }
     }
+    .frame(height: 30, alignment: .center)
   }
 
   private func statsRow(label: String, value: String) -> some View {
-    HStack(spacing: 4) {
+    HStack(alignment: .firstTextBaseline, spacing: 4) {
       Text(label)
         .font(.system(size: 10))
         .foregroundStyle(DashColor.slate)
+        .frame(width: 20, alignment: .leading)
       Text(value)
         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
         .foregroundStyle(DashColor.ink)
     }
+    .frame(height: 14, alignment: .center)
     // 小ウィジェットでボタンと並んでも省略されないよう幅を確保する
     .fixedSize(horizontal: true, vertical: false)
   }
@@ -305,6 +350,9 @@ struct TaskTimerControl: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("タイマーを一時停止する")
+      } else {
+        // 計測中でも他の行には▶を出す（開始の可否は Intent 側で裁く）
+        startButton
       }
     } else if snap.timer.isPaused {
       if let taskId = snap.timer.taskId, taskId == task.id {
@@ -313,15 +361,21 @@ struct TaskTimerControl: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("タイマーを再開する")
+      } else {
+        startButton
       }
     } else {
-      Button(intent: StartTimerIntent(taskID: task.id)) {
-        MarkButton(mark: .play, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
-      }
-      .buttonStyle(.plain)
-      .disabled(task.id == nil)
-      .accessibilityLabel("タイマーを開始する")
+      startButton
     }
+  }
+
+  private var startButton: some View {
+    Button(intent: StartTimerIntent(taskID: task.id)) {
+      MarkButton(mark: .play, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
+    }
+    .buttonStyle(.plain)
+    .disabled(task.id == nil)
+    .accessibilityLabel("タイマーを開始する")
   }
 }
 
@@ -393,6 +447,12 @@ struct DashStaleView: View {
 /// 合わせて最後の30ptで透明へ落とす。リスト途中で溶かして下に空白を
 /// 残す形は使わない。fadeStartOverride 指定時はその位置から溶かす
 /// （タスク中・全完了は 58pt→92pt）。
+///
+/// マスクはチェックボックス列を含む全幅・全高の明示フレームへかける。
+/// 以前は行内のチェック（44pt判定枠のはみ出し＋scaleEffect）が
+/// マスクの効き範囲とずれ、縁だけ鮮明に残って不自然だった
+/// （2026-12-09 本人指摘）。visibleHeight 指定時は最後の行を
+/// カード下端で切り落として溶かす（大・計測中の予算埋め用）。
 struct DissolvingList<Row: View>: View {
   var rows: [DashSnapshot.RecentCompleted]
   var rowHeight: CGFloat = 26
@@ -401,61 +461,80 @@ struct DissolvingList<Row: View>: View {
   var fadeStartOverride: CGFloat? = nil
   /// フェード遷移の長さ（pt）
   var fadeLength: CGFloat = 30
+  /// 表示高さ（pt）。nil なら行数×行高。指定時はこの高さで切り落とす
+  var visibleHeight: CGFloat? = nil
   @ViewBuilder var row: (DashSnapshot.RecentCompleted) -> Row
 
   private var shownCount: Int { min(maxRows, rows.count) }
-  private var truncated: Bool { rows.count > shownCount }
+  private var contentHeight: CGFloat { rowHeight * CGFloat(max(shownCount, 1)) }
+  private var totalHeight: CGFloat { visibleHeight ?? contentHeight }
+  private var truncated: Bool {
+    rows.count > shownCount || contentHeight > totalHeight + 0.5
+  }
 
   var body: some View {
-    let total = rowHeight * CGFloat(max(shownCount, 1))
-    if fadeStartOverride == nil, !truncated {
-      list
-    } else {
-      let fadeStart = fadeStartOverride ?? (total - fadeLength)
-      let startLoc = min(1, fadeStart / total)
-      let endLoc = min(1, (fadeStart + fadeLength) / total)
-      list.mask(
-        LinearGradient(
-          stops: [
-            .init(color: .black, location: 0),
-            .init(color: .black, location: startLoc),
-            .init(color: .clear, location: endLoc),
-          ],
-          startPoint: .top, endPoint: .bottom
+    let total = totalHeight
+    Group {
+      if fadeStartOverride == nil, !truncated {
+        list
+      } else {
+        let fadeStart = fadeStartOverride ?? (total - fadeLength)
+        let startLoc = max(0, min(1, fadeStart / total))
+        let endLoc = max(startLoc, min(1, (fadeStart + fadeLength) / total))
+        list.mask(
+          LinearGradient(
+            stops: [
+              .init(color: .black, location: 0),
+              .init(color: .black, location: startLoc),
+              .init(color: .clear, location: endLoc),
+            ],
+            startPoint: .top, endPoint: .bottom
+          )
         )
-      )
+      }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(height: total, alignment: .topLeading)
+    .clipped()
   }
 
   private var list: some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(rows.prefix(maxRows).enumerated()), id: \.offset) { _, item in
         row(item)
+          .frame(maxWidth: .infinity, alignment: .leading)
           .frame(height: rowHeight)
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
 /// リストの下部が切れる箇所の溶け方（B: フェードのみ）。カード下端に
 /// 合わせ、最後の30ptで透明へ落とす。totalHeight は下余白を含めた
 /// カード下端までの高さで、修飾するビューもその高さを持つこと。
+/// マスクは全幅へ効かせ、チェックボックスの縁も一緒に溶かす。
 struct BottomDissolve: ViewModifier {
   var active: Bool
   var totalHeight: CGFloat
+  var fadeLength: CGFloat = 30
 
   func body(content: Content) -> some View {
-    if active, totalHeight > 30 {
-      content.mask(
-        LinearGradient(
-          stops: [
-            .init(color: .black, location: 0),
-            .init(color: .black, location: (totalHeight - 30) / totalHeight),
-            .init(color: .clear, location: 1),
-          ],
-          startPoint: .top, endPoint: .bottom
+    if active, totalHeight > fadeLength {
+      content
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: totalHeight, alignment: .topLeading)
+        .clipped()
+        .mask(
+          LinearGradient(
+            stops: [
+              .init(color: .black, location: 0),
+              .init(color: .black, location: (totalHeight - fadeLength) / totalHeight),
+              .init(color: .clear, location: 1),
+            ],
+            startPoint: .top, endPoint: .bottom
+          )
         )
-      )
     } else {
       content
     }
@@ -463,21 +542,27 @@ struct BottomDissolve: ViewModifier {
 }
 
 extension View {
-  func bottomDissolve(active: Bool, totalHeight: CGFloat) -> some View {
-    modifier(BottomDissolve(active: active, totalHeight: totalHeight))
+  func bottomDissolve(active: Bool, totalHeight: CGFloat, fadeLength: CGFloat = 30) -> some View {
+    modifier(BottomDissolve(active: active, totalHeight: totalHeight, fadeLength: fadeLength))
   }
 }
 
-/// 完了タスク1行（ONチェック＋打ち消し＋右に実績分）
+/// チェックボックスのスロット幅（未完了行・完了行で共通）。
+/// 完了チェックの縦中央軸を空チェックの縦中央軸と揃えるための固定値。
+let dashCheckSlotWidth: CGFloat = 28
+
+/// 完了タスク1行（ONチェック＋打ち消し＋右に実績分）。
+/// チェックは20ptのまま、スロット幅28ptの中央に置いて未完了行と
+/// 縦中央軸を揃える。実績分の右端は▶ボタンの右端と揃える
+/// （▶側の判定幅をボタン径と同値にして右端を一致させる）。
 struct CompletedRow: View {
   var item: DashSnapshot.RecentCompleted
   var showElapsed: Bool = true
 
   var body: some View {
-    HStack(spacing: 6) {
-      SquareCheckBox(checked: true)
-        .frame(width: 20, height: 20)
-        .scaleEffect(0.9)
+    HStack(spacing: 2) {
+      SquareCheckBox(checked: true, hitSize: 20)
+        .frame(width: dashCheckSlotWidth, height: 20)
       OneLineTitle(material: item.materialText, content: item.title, size: 12, color: DashColor.slate)
         .strikethrough(true, color: DashColor.faint)
       Spacer(minLength: 4)
@@ -485,6 +570,7 @@ struct CompletedRow: View {
         Text(formatHHMM(item.elapsedMinutes))
           .font(.system(size: 11).monospacedDigit())
           .foregroundStyle(DashColor.slate)
+          .fixedSize(horizontal: true, vertical: false)
       }
     }
   }

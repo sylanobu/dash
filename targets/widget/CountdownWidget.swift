@@ -284,10 +284,10 @@ struct CountdownMediumView: View {
   }
 
   private func rightHeader(_ snap: DashSnapshot) -> some View {
-    HStack(spacing: 4) {
+    HStack(alignment: .firstTextBaseline, spacing: 4) {
       if snap.timer.isActive {
-        LiveDot(paused: snap.timer.isPaused)
-        Text("計測中")
+        TimerStateGlyph(paused: snap.timer.isPaused)
+        Text(snap.timer.isPaused ? "一時停止中" : "計測中")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
           .fixedSize(horizontal: true, vertical: false)
@@ -306,31 +306,53 @@ struct CountdownMediumView: View {
     .frame(height: 16)
   }
 
+  /// 右の下段（統計2行＋ボタン）。タスク小と同じく上下中央軸を揃える
+  private func rightBottomRow<Control: View>(
+    _ snap: DashSnapshot,
+    @ViewBuilder control: () -> Control
+  ) -> some View {
+    HStack(alignment: .center, spacing: 4) {
+      StatsTwoLines(snap: snap, now: now)
+      Spacer(minLength: 0)
+      control()
+    }
+    .frame(height: 38, alignment: .center)
+  }
+
   private func rightNormal(_ snap: DashSnapshot) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       rightHeader(snap)
-      Spacer(minLength: 0)
       if snap.tasks.isEmpty {
+        Spacer(minLength: 0)
         Text("タスクはありません")
           .font(.system(size: 12))
           .foregroundStyle(DashColor.slate)
         Spacer(minLength: 0)
       } else if snap.remainingCount == 0 {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("今日の実績")
-            .font(.system(size: 11))
-            .foregroundStyle(DashColor.slate)
-          if let actual = snap.actualText(at: now) {
-            Text(actual)
-              .font(.system(size: 30, weight: .semibold).monospacedDigit())
-              .foregroundStyle(DashColor.ink)
+        Spacer().frame(height: 8)
+        VStack(alignment: .leading, spacing: 0) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("今日の実績")
+              .font(.system(size: 11))
+              .foregroundStyle(DashColor.slate)
+            if let actual = snap.actualText(at: now) {
+              Text(actual)
+                .font(.system(size: 30, weight: .semibold).monospacedDigit())
+                .foregroundStyle(DashColor.ink)
+            }
+            Text("\(snap.doneCountValue)件完了")
+              .font(.system(size: 11.5))
+              .foregroundStyle(DashColor.slate)
           }
-          Text("\(snap.doneCountValue)件完了")
-            .font(.system(size: 11.5))
-            .foregroundStyle(DashColor.slate)
+          .frame(height: 56, alignment: .topLeading)
+          Spacer().frame(height: 6)
+          DissolvingList(rows: snap.recentCompletedList, rowHeight: 20, maxRows: 3, visibleHeight: 40) { item in
+            CompletedRow(item: item, showElapsed: false)
+          }
         }
         Spacer(minLength: 0)
       } else if let next = snap.remainingTasks.first {
+        Spacer(minLength: 0)
         GlassCard {
           HStack(spacing: 2) {
             Button(intent: ToggleTaskIntent(taskID: next.id ?? "", done: true)) {
@@ -346,12 +368,9 @@ struct CountdownMediumView: View {
           .frame(height: 52)
         }
         Spacer(minLength: 0)
-        HStack(alignment: .bottom, spacing: 4) {
-          StatsTwoLines(snap: snap, now: now)
-          Spacer(minLength: 0)
-          TaskTimerControl(snap: snap, task: next, size: 32, hitWidth: 32)
+        rightBottomRow(snap) {
+          TaskTimerControl(snap: snap, task: next, size: 32, hitHeight: 38, hitWidth: 32)
         }
-        .frame(height: 38, alignment: .bottom)
       }
     }
   }
@@ -366,12 +385,9 @@ struct CountdownMediumView: View {
       ElapsedLiveText(timer: snap.timer, size: 30)
         .frame(height: 36, alignment: .leading)
       Spacer(minLength: 0)
-      HStack(alignment: .bottom, spacing: 4) {
-        StatsTwoLines(snap: snap, now: now)
-        Spacer(minLength: 0)
-        TimerControlPair(timer: snap.timer, size: 32, hitWidth: 32)
+      rightBottomRow(snap) {
+        TimerControlPair(timer: snap.timer, size: 32, hitHeight: 38, hitWidth: 32)
       }
-      .frame(height: 30, alignment: .bottom)
     }
   }
 }

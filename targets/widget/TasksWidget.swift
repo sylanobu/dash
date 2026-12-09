@@ -122,10 +122,11 @@ struct SmallView: View {
   }
 
   private var header: some View {
-    HStack(spacing: 4) {
+    HStack(alignment: .firstTextBaseline, spacing: 4) {
       if snap.timer.isActive {
-        LiveDot(paused: snap.timer.isPaused)
-        Text("計測中")
+        // 一時停止中は灰色ポチではなく青い❚❚記号（小は文字あり可）
+        TimerStateGlyph(paused: snap.timer.isPaused)
+        Text(snap.timer.isPaused ? "一時停止中" : "計測中")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
           .fixedSize(horizontal: true, vertical: false)
@@ -144,18 +145,31 @@ struct SmallView: View {
     .frame(height: 16)
   }
 
+  /// 下段（統計2行＋ボタン）。統計とボタンの上下中央軸を揃える
+  private func bottomRow<Control: View>(@ViewBuilder control: () -> Control) -> some View {
+    HStack(alignment: .center, spacing: 4) {
+      StatsTwoLines(snap: snap, now: now)
+      Spacer(minLength: 0)
+      control()
+    }
+    .frame(height: 38, alignment: .center)
+  }
+
   private var normalBody: some View {
     VStack(alignment: .leading, spacing: 0) {
       header
-      Spacer(minLength: 0)
       if snap.tasks.isEmpty {
+        Spacer(minLength: 0)
         Text("タスクはありません")
           .font(.system(size: 13))
           .foregroundStyle(DashColor.slate)
         Spacer(minLength: 0)
       } else if snap.remainingCount == 0 {
+        Spacer().frame(height: 8)
         allDoneBody
+        Spacer(minLength: 0)
       } else if let next = snap.remainingTasks.first {
+        Spacer(minLength: 0)
         // 白ボックス52pt（68pt帯の中央）
         GlassCard {
           HStack(spacing: 2) {
@@ -172,29 +186,35 @@ struct SmallView: View {
           .frame(height: 52)
         }
         Spacer(minLength: 0)
-        HStack(alignment: .bottom, spacing: 4) {
-          StatsTwoLines(snap: snap, now: now)
-          Spacer(minLength: 0)
-          TaskTimerControl(snap: snap, task: next, size: 32, hitWidth: 32)
+        bottomRow {
+          TaskTimerControl(snap: snap, task: next, size: 32, hitHeight: 38, hitWidth: 32)
         }
-        .frame(height: 38, alignment: .bottom)
       }
     }
   }
 
+  /// 全完了（小）: 実績ブロック＋完了リストで下まで埋める。
+  /// 見出し16＋間隔8＋実績56＋間隔6＋リスト40＝126（内側130）
   private var allDoneBody: some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text("今日の実績")
-        .font(.system(size: 11))
-        .foregroundStyle(DashColor.slate)
-      if let actual = snap.actualText(at: now) {
-        Text(actual)
-          .font(.system(size: 30, weight: .semibold).monospacedDigit())
-          .foregroundStyle(DashColor.ink)
+    VStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text("今日の実績")
+          .font(.system(size: 11))
+          .foregroundStyle(DashColor.slate)
+        if let actual = snap.actualText(at: now) {
+          Text(actual)
+            .font(.system(size: 30, weight: .semibold).monospacedDigit())
+            .foregroundStyle(DashColor.ink)
+        }
+        Text("\(snap.doneCountValue)件完了")
+          .font(.system(size: 11.5))
+          .foregroundStyle(DashColor.slate)
       }
-      Text("\(snap.doneCountValue)件完了")
-        .font(.system(size: 11.5))
-        .foregroundStyle(DashColor.slate)
+      .frame(height: 56, alignment: .topLeading)
+      Spacer().frame(height: 6)
+      DissolvingList(rows: snap.recentCompletedList, rowHeight: 20, maxRows: 3, visibleHeight: 40) { item in
+        CompletedRow(item: item, showElapsed: false)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -209,12 +229,9 @@ struct SmallView: View {
       ElapsedLiveText(timer: snap.timer, size: 30)
         .frame(height: 36, alignment: .leading)
       Spacer(minLength: 0)
-      HStack(alignment: .bottom, spacing: 4) {
-        StatsTwoLines(snap: snap, now: now)
-        Spacer(minLength: 0)
-        TimerControlPair(timer: snap.timer, size: 32, hitWidth: 32)
+      bottomRow {
+        TimerControlPair(timer: snap.timer, size: 32, hitHeight: 38, hitWidth: 32)
       }
-      .frame(height: 30, alignment: .bottom)
     }
   }
 }
@@ -257,19 +274,21 @@ struct MediumView: View {
     .frame(height: 20)
   }
 
+  /// 通常: 見出し20＋間隔6＋カード108（全完了と同一ジオメトリ。
+  /// 全完了側の位置を正として通常側を合わせる。2026-12-09 本人指示）
   private var normalBody: some View {
     VStack(alignment: .leading, spacing: 6) {
       header
       GlassCard {
         VStack(spacing: 0) {
-          ForEach(Array(snap.remainingTasks.prefix(3).enumerated()), id: \.offset) { _, task in
+          ForEach(Array(snap.remainingTasks.prefix(4).enumerated()), id: \.offset) { _, task in
             TaskRow(snap: snap, task: task, height: 30)
           }
         }
-        .padding(.bottom, 4)
-        .bottomDissolve(active: snap.remainingTasks.count > 3, totalHeight: 94)
         .padding(.horizontal, 8)
-        .padding(.top, 4)
+        .padding(.vertical, 9)
+        .frame(height: 108, alignment: .topLeading)
+        .bottomDissolve(active: snap.remainingTasks.count > 3, totalHeight: 108)
       }
       Spacer(minLength: 0)
     }
@@ -278,15 +297,10 @@ struct MediumView: View {
   private var runningBody: some View {
     VStack(alignment: .leading, spacing: 0) {
       // 題名帯24（右の残り件数は統計帯と重複するので出さない。
-      // 一時停止中は文字を書かず青い❚❚アイコンのみ＋タスク名）
+      // 一時停止中は文字を書かず青い❚❚アイコンのみ＋タスク名。
+      // アイコンは固定スロットで、状態が変わってもタスク名はズレない）
       HStack(spacing: 6) {
-        if snap.timer.isPaused {
-          Image(systemName: "pause.fill")
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(DashColor.blue)
-        } else {
-          LiveDot(paused: false)
-        }
+        TimerStateGlyph(paused: snap.timer.isPaused)
         OneLineTitle(
           material: snap.timer.materialText,
           content: snap.timer.contentText,
@@ -296,20 +310,29 @@ struct MediumView: View {
         Spacer(minLength: 4)
       }
       .frame(height: 24)
-      // 経過帯54
+      // 経過とボタンはタスク名と統計の間の領域で上下中央に置く。
+      // 統計帯は下端へ寄せる（2026-12-09 本人指示）
+      Spacer(minLength: 0)
       HStack(spacing: 8) {
         ElapsedLiveText(timer: snap.timer, size: 48)
         Spacer(minLength: 0)
         TimerControlPair(timer: snap.timer, size: 42)
       }
       .frame(height: 54)
-      // 統計帯36（3列・細い縦罫）
-      HStack(spacing: 0) {
-        statColumn(label: "残り", value: "\(snap.remainingCount)件")
-        divider
-        statColumn(label: "完了", value: "\(snap.doneCountValue)件")
-        divider
-        statColumn(label: "実績", value: snap.actualText(at: now) ?? "—")
+      Spacer(minLength: 0)
+      // 統計帯36（3列・細い縦罫、上に罫線）
+      VStack(spacing: 0) {
+        Rectangle()
+          .fill(DashColor.slate.opacity(0.25))
+          .frame(height: 1)
+        HStack(spacing: 0) {
+          statColumn(label: "残り", value: "\(snap.remainingCount)件")
+          divider
+          statColumn(label: "完了", value: "\(snap.doneCountValue)件")
+          divider
+          statColumn(label: "実績", value: snap.actualText(at: now) ?? "—")
+        }
+        .frame(height: 35)
       }
       .frame(height: 36)
     }
@@ -344,11 +367,14 @@ struct MediumView: View {
     .frame(height: 20)
   }
 
+  /// 全完了: 見出し20＋間隔6＋カード108（通常と同一ジオメトリ）。
+  /// 左の実績ブロックはカード内で上下中央、右の完了リストは
+  /// 高さ96（行24×4）で 58pt→92pt フェード（下端一致）
   private var allDoneBody: some View {
     VStack(alignment: .leading, spacing: 6) {
       allDoneHeader
       GlassCard {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
           VStack(alignment: .leading, spacing: 2) {
             Text("今日の実績")
               .font(.system(size: 11))
@@ -363,11 +389,12 @@ struct MediumView: View {
               .foregroundStyle(DashColor.slate)
           }
           .frame(width: 110, alignment: .leading)
-          DissolvingList(rows: snap.recentCompletedList, rowHeight: 26, maxRows: 4, fadeStartOverride: 58, fadeLength: 34) { item in
+          DissolvingList(rows: snap.recentCompletedList, rowHeight: 24, maxRows: 4, fadeStartOverride: 58, fadeLength: 34, visibleHeight: 96) { item in
             CompletedRow(item: item, showElapsed: false)
           }
         }
-        .padding(10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         .frame(height: 108)
       }
       Spacer(minLength: 0)
@@ -409,70 +436,66 @@ struct LargeView: View {
     .widgetURL(URL(string: "musedash://"))
   }
 
-  private var header: some View {
-    HStack(spacing: 6) {
+  /// 見出しは全状態で高さ22に固定し、カード上端の位置を揃える
+  /// （2026-12-09 本人指示）。統計を出すかは状態で変える
+  private func header(showStats: Bool) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 6) {
       Text("今日のタスク")
         .font(.system(size: 14, weight: .semibold))
         .foregroundStyle(DashColor.ink)
       Spacer(minLength: 4)
-      Text(snap.statsLine(at: now))
-        .font(.system(size: 11.5).monospacedDigit())
-        .foregroundStyle(DashColor.slate)
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
-    }
-    .frame(height: 20)
-  }
-
-  /// 通常: 見出し20＋間隔12＋カード298。カード内286ptを
-  /// 残り行34pt×最大6→完了済み（下端まで詰め、切れる場合は最後の30ptを
-  /// フェード）→教材別実績→次の予定 の順で埋める（計測中と同じ予算配分）。
-  private var normalBody: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      header
-      Spacer().frame(height: 12)
-      GlassCard {
-        cardContent(plan: normalPlan, inner: 286)
-          .padding(.horizontal, 8)
-          .padding(.vertical, 6)
-          .frame(height: 298, alignment: .topLeading)
-      }
-    }
-  }
-
-  private var normalPlan: CardPlan {
-    makeCardPlan(inner: 286, remaining: snap.remainingTasks, baseHeight: { _ in 34 })
-  }
-
-  /// 計測中: 見出し30＋間隔10＋カード192＋間隔10＋タイマー帯88
-  private var runningBody: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 6) {
-        Text("今日のタスク")
-          .font(.system(size: 14, weight: .semibold))
-          .foregroundStyle(DashColor.ink)
-        Spacer(minLength: 4)
+      if showStats {
         Text(snap.statsLine(at: now))
           .font(.system(size: 11.5).monospacedDigit())
           .foregroundStyle(DashColor.slate)
           .lineLimit(1)
           .minimumScaleFactor(0.8)
       }
-      .frame(height: 30)
-      Spacer().frame(height: 10)
+    }
+    .frame(height: 22)
+  }
+
+  private var header: some View { header(showStats: true) }
+
+  /// 通常: 見出し22＋間隔16＋カード292。カード内280ptを
+  /// 残り行34pt×最大6→完了済み（下端まで詰め、切れる場合は最後の30ptを
+  /// フェード）→教材別実績→次の予定 の順で埋める（計測中と同じ予算配分）。
+  private var normalBody: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      header
+      Spacer().frame(height: 16)
+      GlassCard {
+        cardContent(plan: normalPlan, inner: 280)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 6)
+          .frame(height: 292, alignment: .topLeading)
+      }
+    }
+  }
+
+  private var normalPlan: CardPlan {
+    makeCardPlan(inner: 280, remaining: snap.remainingTasks, baseHeight: { _ in 34 })
+  }
+
+  /// 計測中: 見出し22＋間隔16＋カード192＋間隔12＋タイマー帯88＝330
+  private var runningBody: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      header
+      Spacer().frame(height: 16)
       GlassCard {
         cardContent(plan: runningPlan, inner: 180)
           .padding(.horizontal, 8)
           .padding(.vertical, 6)
           .frame(height: 192, alignment: .topLeading)
       }
-      Spacer().frame(height: 10)
+      Spacer().frame(height: 12)
       VStack(alignment: .leading, spacing: 6) {
         Rectangle()
           .fill(DashColor.slate.opacity(0.25))
           .frame(height: 1)
-        HStack(spacing: 8) {
-          LiveDot(paused: snap.timer.isPaused, size: 9)
+        HStack(spacing: 6) {
+          // 一時停止中はタスク中と揃えて青い❚❚記号（灰色ポチ廃止）
+          TimerStateGlyph(paused: snap.timer.isPaused, dotSize: 9)
           OneLineTitle(
             material: snap.timer.materialText,
             content: snap.timer.contentText,
@@ -520,6 +543,8 @@ struct LargeView: View {
     var rowHeight: CGFloat
     var completedRows: Int
     var completedRowHeight: CGFloat
+    /// 完了済みリストの表示高さ（最後の行を下端で切る場合は行高×行数未満）
+    var completedVisibleHeight: CGFloat
     var materialRows: Int
     var showNext: Bool
     var topPad: CGFloat
@@ -531,12 +556,17 @@ struct LargeView: View {
     var budget = inner - baseRowHeight * CGFloat(shownRemaining.count)
     let completed = snap.recentCompletedList
     var completedRows = 0
+    var completedVisibleHeight: CGFloat = 0
     var completedTruncated = false
-    if !completed.isEmpty, budget >= 16 + 26 {
-      let capacity = Int((budget - 16) / 26)
+    // 完了済みは下端まで詰める。見出し16＋半行13pt以上あれば、
+    // 最後の行をカード下端で切ってフェードで溶かす（予算埋め）
+    if !completed.isEmpty, budget >= 16 + 13 {
+      let listBudget = budget - 16
+      let capacity = Int(ceil(listBudget / 26))
       completedRows = min(completed.count, capacity)
-      completedTruncated = completed.count > completedRows
-      budget -= 16 + CGFloat(completedRows) * 26
+      completedTruncated = completed.count > completedRows || CGFloat(completedRows) * 26 > listBudget + 0.5
+      completedVisibleHeight = completedTruncated ? listBudget : CGFloat(completedRows) * 26
+      budget -= 16 + completedVisibleHeight
     }
     var materialRows = 0
     var showNext = false
@@ -548,19 +578,15 @@ struct LargeView: View {
       showNext = snap.nextEvent(at: now) != nil && budget >= 24
       if showNext { budget -= 24 }
     }
-    // 余りの配分: 切れている完了済みは行高を伸ばして下端に合わせ、
-    // それ以外は残り行を最大40ptまで伸ばす
+    // 余りの配分: 全項目が収まる場合だけ残り行を最大40ptまで伸ばす。
+    // 切れている場合は表示高さが下端に一致しているので伸ばさない
     var rowHeight = baseRowHeight
-    var completedRowHeight: CGFloat = 26
     let remainingTruncated = remaining.count > shownRemaining.count
-    if completedTruncated, completedRows > 0 {
-      completedRowHeight = 26 + budget / CGFloat(completedRows)
-      budget = 0
-    } else if remainingTruncated, completedRows == 0, materialRows == 0, !showNext, !shownRemaining.isEmpty {
+    if remainingTruncated, completedRows == 0, materialRows == 0, !showNext, !shownRemaining.isEmpty {
       // 残り行だけでカードを満たし、下端で切れる場合
       rowHeight = inner / CGFloat(shownRemaining.count)
       budget = 0
-    } else if !shownRemaining.isEmpty, budget > 0 {
+    } else if !completedTruncated, !shownRemaining.isEmpty, budget > 0 {
       let stretch = min(budget / CGFloat(shownRemaining.count), 40 - baseRowHeight)
       if stretch > 0 {
         rowHeight += stretch
@@ -572,7 +598,8 @@ struct LargeView: View {
       remainingTruncated: remainingTruncated,
       rowHeight: rowHeight,
       completedRows: completedRows,
-      completedRowHeight: completedRowHeight,
+      completedRowHeight: 26,
+      completedVisibleHeight: completedVisibleHeight,
       materialRows: materialRows,
       showNext: showNext,
       topPad: budget > 8 ? budget / 2 : 0
@@ -594,10 +621,14 @@ struct LargeView: View {
   private func completedSection(_ plan: CardPlan) -> some View {
     if plan.completedRows > 0 {
       sectionHeading("完了済み")
-      DissolvingList(rows: snap.recentCompletedList, rowHeight: plan.completedRowHeight, maxRows: plan.completedRows) { item in
+      DissolvingList(
+        rows: snap.recentCompletedList,
+        rowHeight: plan.completedRowHeight,
+        maxRows: plan.completedRows,
+        visibleHeight: plan.completedVisibleHeight
+      ) { item in
         CompletedRow(item: item)
       }
-      .frame(height: CGFloat(plan.completedRows) * plan.completedRowHeight)
     }
   }
 
@@ -646,50 +677,89 @@ struct LargeView: View {
       .frame(height: 16, alignment: .leading)
   }
 
+  /// 全完了: 推奨モック通り（横長サマリー76pt＋リスト7行、教材別なし）。
+  /// 右上の統計はサマリーと重複するので出さない。
+  /// カード292＝上余白14＋サマリー76＋区切り12＋リスト182＋下余白8。
+  /// 完了件数が少ない日は行高を最大40ptまで伸ばし、残りは中央寄せ
   private var allDoneBody: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      header
-      Spacer().frame(height: 12)
+    let completed = snap.recentCompletedList
+    let count = completed.count
+    let rowHeight: CGFloat = count >= 7 ? 26 : min(40, 182 / CGFloat(max(count, 1)))
+    let blockHeight = rowHeight * CGFloat(min(count, 7))
+    let centerPad = max(0, (182 - blockHeight) / 2)
+    return VStack(alignment: .leading, spacing: 0) {
+      header(showStats: false)
+      Spacer().frame(height: 16)
       GlassCard {
-        VStack(alignment: .leading, spacing: 8) {
-          HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("今日の実績")
-              .font(.system(size: 12))
-              .foregroundStyle(DashColor.slate)
-            if let actual = snap.actualText(at: now) {
-              Text(actual)
-                .font(.system(size: 34, weight: .semibold).monospacedDigit())
-                .foregroundStyle(DashColor.ink)
+        VStack(alignment: .leading, spacing: 0) {
+          HStack(alignment: .lastTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("今日の実績")
+                .font(.system(size: 12))
+                .foregroundStyle(DashColor.slate)
+              if let actual = snap.actualText(at: now) {
+                Text(actual)
+                  .font(.system(size: 44, weight: .semibold).monospacedDigit())
+                  .foregroundStyle(DashColor.ink)
+              }
             }
-            Text("\(snap.doneCountValue)件完了")
-              .font(.system(size: 12))
-              .foregroundStyle(DashColor.slate)
+            Spacer(minLength: 4)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+              Text("\(snap.doneCountValue)")
+                .font(.system(size: 20, weight: .bold).monospacedDigit())
+                .foregroundStyle(DashColor.ink)
+              Text("件完了")
+                .font(.system(size: 12))
+                .foregroundStyle(DashColor.slate)
+            }
           }
-          DissolvingList(rows: snap.recentCompletedList, rowHeight: 28, maxRows: 6) { item in
+          .frame(height: 76, alignment: .bottomLeading)
+          Rectangle()
+            .fill(DashColor.slate.opacity(0.25))
+            .frame(height: 1)
+            .padding(.vertical, 5.5)
+          if centerPad > 0 { Spacer().frame(height: centerPad) }
+          DissolvingList(
+            rows: completed,
+            rowHeight: rowHeight,
+            maxRows: 7,
+            visibleHeight: blockHeight
+          ) { item in
             CompletedRow(item: item)
           }
+          Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
+        .frame(height: 292, alignment: .topLeading)
       }
-      Spacer(minLength: 0)
     }
   }
 
   private var emptyBody: some View {
     VStack(alignment: .leading, spacing: 0) {
-      header
-      Spacer(minLength: 0)
-      Text("タスクはありません")
-        .font(.system(size: 13))
-        .foregroundStyle(DashColor.slate)
-      Spacer(minLength: 0)
+      header(showStats: false)
+      Spacer().frame(height: 16)
+      GlassCard {
+        Text("タスクはありません")
+          .font(.system(size: 13))
+          .foregroundStyle(DashColor.slate)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 12)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      }
+      .frame(height: 292)
     }
   }
 }
 
 // MARK: - 共通の行
 
-/// タスク1行（チェック20・題名1行・▶24）。行全体がタップ判定
+/// タスク1行（チェック20・題名1行・▶24）。行全体がタップ判定。
+/// チェックのスロット幅は完了行と共通（dashCheckSlotWidth）で
+/// 縦中央軸を揃える。▶の判定幅はボタン径と同値にし、円の右端を
+/// 完了行の実績時間の右端と揃える
 struct TaskRow: View {
   var snap: DashSnapshot
   var task: DashSnapshot.Task
@@ -699,6 +769,7 @@ struct TaskRow: View {
     HStack(spacing: 2) {
       Button(intent: ToggleTaskIntent(taskID: task.id ?? "", done: true)) {
         SquareCheckBox(hitSize: height)
+          .frame(width: dashCheckSlotWidth, height: height)
       }
       .buttonStyle(.plain)
       .disabled(task.id == nil)
@@ -710,7 +781,7 @@ struct TaskRow: View {
         }
         .contentShape(Rectangle())
       }
-      TaskTimerControl(snap: snap, task: task, size: 24, hitHeight: height)
+      TaskTimerControl(snap: snap, task: task, size: 24, hitHeight: height, hitWidth: 24)
     }
     .frame(height: height)
   }
@@ -739,14 +810,18 @@ struct AccessoryRectangularView: View {
         Text("すべて完了")
           .font(.system(size: 12))
       } else if let next = snap.remainingTasks.first {
-        OneLineTitle(material: next.materialText, content: next.title, size: 12)
+        OneLineTitle(material: next.materialText, content: next.title, size: 12, color: .primary)
       }
       if snap.timer.isActive {
         HStack(spacing: 4) {
-          Image(systemName: snap.timer.isPaused ? "pause.fill" : "timer")
-            .font(.system(size: 10))
           if snap.timer.isPaused {
-            Text("一時停止中 \(formatElapsed(snap.timer.accumulatedMsValue / 1000))")
+            PauseGlyph(color: .primary, barWidth: 3, barHeight: 10, gap: 2)
+          } else {
+            Image(systemName: "timer")
+              .font(.system(size: 10))
+          }
+          if snap.timer.isPaused {
+            Text(formatElapsed(snap.timer.accumulatedMsValue / 1000))
               .font(.system(size: 11).monospacedDigit())
           } else {
             Text(
