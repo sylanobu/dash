@@ -63,6 +63,18 @@ function withDashAppIntentsSources(config) {
       const group = project.addPbxGroup([], GROUP, `${projectName}/${GROUP}`);
       groupKey = group.uuid;
     }
+    // addPbxGroup はグループを作るだけで親に接続しない。孤児グループのままだと
+    // Xcode がファイルパスをプロジェクトルート（ios/）基準で解決し、
+    // "Build input files cannot be found: ios/<file>" になる。
+    // メイングループの子として明示的に接続する。
+    const mainGroupUuid = project.getFirstProject().firstProject.mainGroup;
+    const mainGroup = project.getPBXGroupByKey(mainGroupUuid);
+    const alreadyChild = (mainGroup.children || []).some(
+      (child) => child && child.value === groupKey
+    );
+    if (!alreadyChild) {
+      project.addToPbxGroup(groupKey, mainGroupUuid);
+    }
     const targetUuid = findApplicationTargetUuid(project);
     if (!targetUuid) {
       throw new Error('with-dash-app-intents: application target not found');
