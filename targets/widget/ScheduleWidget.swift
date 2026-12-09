@@ -82,25 +82,31 @@ struct ScheduleWidgetView: View {
 
   @ViewBuilder
   private var content: some View {
-    if let snap = entry.snapshot, !snap.isStale(on: entry.date) {
-      switch family {
-      case .systemMedium:
-        ScheduleMediumView(snap: snap, now: entry.date)
-      case .systemLarge:
-        ScheduleLargeView(snap: snap, now: entry.date)
-      case .accessoryRectangular:
-        ScheduleRectangularView(snap: snap, now: entry.date)
-      case .accessoryCircular:
-        ScheduleCircularView(snap: snap, now: entry.date)
-      case .accessoryInline:
-        Text(inlineText(snap))
-      default:
-        ScheduleSmallView(snap: snap, now: entry.date)
+    if let snap = entry.snapshot {
+      if snap.isStale(on: entry.date) {
+        // 古いスナップショット: 大だけ行を残して下端の帯で知らせ、
+        // 他は更新案内を出す
+        if family == .systemLarge {
+          ScheduleLargeView(snap: snap, now: entry.date)
+        } else {
+          DashStaleView(message: "今日の予定を表示します")
+        }
+      } else {
+        switch family {
+        case .systemMedium:
+          ScheduleMediumView(snap: snap, now: entry.date)
+        case .systemLarge:
+          ScheduleLargeView(snap: snap, now: entry.date)
+        case .accessoryRectangular:
+          ScheduleRectangularView(snap: snap, now: entry.date)
+        case .accessoryCircular:
+          ScheduleCircularView(snap: snap, now: entry.date)
+        case .accessoryInline:
+          Text(inlineText(snap))
+        default:
+          ScheduleSmallView(snap: snap, now: entry.date)
+        }
       }
-    } else if entry.snapshot != nil {
-      // 古いスナップショット: 行は残さず更新を促す（予定大の stale 帯は
-      // スナップショット自体が古い場合に大だけ出す。下の Large 側で扱う）
-      DashStaleView(message: "今日の予定を表示します")
     } else {
       DashStaleView(message: "今日の予定を表示します")
     }
@@ -265,8 +271,8 @@ struct ScheduleSmallView: View {
     }
   }
 
-  /// 下段の予定行（行17pt）。2行分を超える場合は3行目を下端で
-  /// 切ってぼかしB（フェードのみ）で溶かす
+  /// 下段の予定行（行15pt）。2行分を超える場合は3行目を下端で
+  /// 切ってぼかしB（フェードのみ）で溶かす（開始は2行目の直後＝30pt）
   private func bottomList(_ rows: [DashSnapshot.Event]) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(rows.prefix(3).enumerated()), id: \.offset) { _, event in
@@ -282,13 +288,14 @@ struct ScheduleSmallView: View {
             .minimumScaleFactor(0.75)
           Spacer(minLength: 0)
         }
-        .frame(height: 17)
+        .frame(height: 15)
       }
     }
-    .bottomDissolve(active: rows.count > 2, totalHeight: 35, fadeLength: 17)
+    .bottomDissolve(active: rows.count > 2, totalHeight: 35, fadeStart: 30)
   }
 
-  /// 基本表示は「次の予定」。進行中はその一状態として右側に示す
+  /// 基本表示は「次の予定」。進行中・残り時間は表示せず、
+  /// 右上は日付だけにする（2026-12-09 本人指示）
   private func nextBody(_ next: DashSnapshot.Event) -> some View {
     scaffold {
       HStack(spacing: 4) {
@@ -296,23 +303,9 @@ struct ScheduleSmallView: View {
           .font(.system(size: 11))
           .foregroundStyle(DashColor.slate)
         Spacer(minLength: 4)
-        if next.isOngoing(at: now) {
-          Circle()
-            .fill(DashColor.blue)
-            .frame(width: 7, height: 7)
-          Text("進行中")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(DashColor.blue)
-          if let end = next.endDate {
-            Text("残り\(max(0, Int(end.timeIntervalSince(now) / 60)))分")
-              .font(.system(size: 11).monospacedDigit())
-              .foregroundStyle(DashColor.slate)
-          }
-        } else if let start = next.startDate {
-          Text(start.timeIntervalSince(now) <= 6 * 3600 ? relativeText(from: now, to: start) : "今日")
-            .font(.system(size: 11).monospacedDigit())
-            .foregroundStyle(DashColor.slate)
-        }
+        Text(DashSnapshot.slashDateText(now))
+          .font(.system(size: 11).monospacedDigit())
+          .foregroundStyle(DashColor.slate)
       }
     } block: {
       heroBlock(
@@ -333,8 +326,8 @@ struct ScheduleSmallView: View {
           .font(.system(size: 11))
           .foregroundStyle(DashColor.slate)
         Spacer(minLength: 4)
-        Text("今日")
-          .font(.system(size: 11))
+        Text(DashSnapshot.slashDateText(now))
+          .font(.system(size: 11).monospacedDigit())
           .foregroundStyle(DashColor.slate)
       }
     } block: {
@@ -432,46 +425,54 @@ struct ScheduleMediumView: View {
   }
 
   /// 行リストをカード（高さ116）へ収める共通形。
-  /// 内訳: 上下余白3＋行5×22＝116。切れる場合のみ下端フェードB
-  private func rowsCard(rows: [ScheduleDisplayRow], truncated: Bool) -> some View {
+  /// 内訳: 上余白8＋4行×24＝104 まで完全表示し、5行目を下端12ptで
+  /// 溶かす（116＝8＋96＋12）。空状態でもカードは全幅・同高さで出す。
+  private func rowsCard(rows: [ScheduleDisplayRow], fadeActive: Bool) -> some View {
     GlassCard {
       VStack(alignment: .leading, spacing: 0) {
-        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-          scheduleDisplayRow(row, height: 22, now: now)
+        ForEach(Array(rows.prefix(5).enumerated()), id: \.offset) { _, row in
+          scheduleDisplayRow(row, height: 24, now: now)
         }
       }
       .padding(.horizontal, 10)
-      .padding(.vertical, 3)
+      .padding(.top, 8)
+      .frame(maxWidth: .infinity, alignment: .leading)
       .frame(height: 116, alignment: .topLeading)
-      .bottomDissolve(active: truncated, totalHeight: 116)
+      .bottomDissolve(active: fadeActive, totalHeight: 116, fadeStart: 104)
     }
     .padding(.top, 2)
   }
 
-  /// 今日の行（終日→時刻順）をガラスカードに入れる。余りは
-  /// 「明日」ラベル行＋明日の行で埋める（合計5行、行22pt・上寄せ。
-  /// 見出し16＋間隔2＋カード116＝内側134ptに収める）
+  /// 今日の行（終日→時刻順）をガラスカードに入れる。4行完全表示＋
+  /// 5行目（今日の続き、または「明日」先行表示）を下端で溶かす。
+  /// 見出し16＋間隔2＋カード116＝内側134ptに収める
   private var todayRowsBody: some View {
     let todayRows = Array(snap.allDayEvents.prefix(3)) + snap.upcomingTimedEvents(at: now)
-    let shownToday = Array(todayRows.prefix(5))
-    let slots = 5 - shownToday.count
-    let peek = slots > 1 ? Array(snap.tomorrowRows.prefix(slots - 1)) : []
-    var rows: [ScheduleDisplayRow] = shownToday.map { .event($0, dimmed: false) }
-    if !peek.isEmpty {
-      rows.append(.label("明日"))
-      rows.append(contentsOf: peek.map { .event($0, dimmed: true) })
+    var rows: [ScheduleDisplayRow] = []
+    if todayRows.count >= 5 {
+      rows = todayRows.prefix(5).map { .event($0, dimmed: false) }
+    } else {
+      rows = todayRows.map { .event($0, dimmed: false) }
+      let slots = 5 - rows.count
+      if slots >= 2 {
+        let peek = Array(snap.tomorrowRows.prefix(slots - 1))
+        if !peek.isEmpty {
+          rows.append(.label("明日"))
+          rows.append(contentsOf: peek.map { .event($0, dimmed: true) })
+        }
+      }
     }
     if rows.isEmpty {
       rows = [.empty]
     }
-    return rowsCard(rows: rows, truncated: todayRows.count > 5)
+    return rowsCard(rows: rows, fadeActive: rows.count == 5)
   }
 
   private var tomorrowRowsBody: some View {
     let rows: [ScheduleDisplayRow] = snap.tomorrowRows.isEmpty
       ? [.empty]
       : snap.tomorrowRows.prefix(5).map { .event($0, dimmed: false) }
-    return rowsCard(rows: rows, truncated: snap.tomorrowRows.count > 5)
+    return rowsCard(rows: rows, fadeActive: rows.count == 5)
   }
 }
 
@@ -503,10 +504,18 @@ struct ScheduleLargeView: View {
   var snap: DashSnapshot
   var now: Date
 
-  /// 通常: 見出し22＋間隔8＋カード300（行12×24＋上下余白6×2）＝330。
-  /// stale: カード268（行10）＋間隔12＋帯22
-  private var capacity: Int { snap.isStale(on: now) ? 10 : 12 }
-  private var cardHeight: CGFloat { snap.isStale(on: now) ? 268 : 300 }
+  /// 通常: 見出し22＋間隔8＋カード300（12行完全表示×24＋上余白6＋下余白6、
+  /// 切れる場合は13行目を下端12ptで溶かす）＝330。
+  /// stale: カード262（10行）＋間隔12＋帯26
+  private var fullCapacity: Int { snap.isStale(on: now) ? 10 : 12 }
+  private var renderLimit: Int { fullCapacity + 1 }
+  private var cardHeight: CGFloat { snap.isStale(on: now) ? 262 : 300 }
+  private var fadeActive: Bool { displayItems.count > fullCapacity }
+  private var topPad: CGFloat {
+    if fadeActive { return snap.isStale(on: now) ? 2 : 0 }
+    return (cardHeight - CGFloat(fullCapacity) * 24) / 2
+  }
+  private var fadeStart: CGFloat { topPad + CGFloat(fullCapacity) * 24 }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -515,9 +524,10 @@ struct ScheduleLargeView: View {
       GlassCard {
         rowsBody
           .padding(.horizontal, 10)
-          .padding(.vertical, (cardHeight - CGFloat(capacity) * 24) / 2)
+          .padding(.top, topPad)
+          .frame(maxWidth: .infinity, alignment: .leading)
           .frame(height: cardHeight, alignment: .topLeading)
-          .bottomDissolve(active: isTruncated, totalHeight: cardHeight)
+          .bottomDissolve(active: fadeActive, totalHeight: cardHeight, fadeStart: fadeStart)
       }
       if snap.isStale(on: now) {
         Spacer().frame(height: 12)
@@ -559,7 +569,7 @@ struct ScheduleLargeView: View {
   private var displayItems: [ScheduleDisplayRow] {
     var items: [ScheduleDisplayRow] = []
     func appendPeek(_ rows: [DashSnapshot.Event], label: String) {
-      let slots = capacity - items.count
+      let slots = renderLimit - items.count
       guard slots > 1 else { return }
       let peek = Array(rows.prefix(slots - 1))
       guard !peek.isEmpty else { return }
@@ -567,13 +577,13 @@ struct ScheduleLargeView: View {
       for event in peek { items.append(.event(event, dimmed: true)) }
     }
     if snap.todayScheduleFinished(at: now) {
-      for event in snap.tomorrowRows.prefix(capacity) {
+      for event in snap.tomorrowRows.prefix(renderLimit) {
         items.append(.event(event, dimmed: false))
       }
       appendPeek(snap.dayAfterRows, label: "明後日")
     } else {
       let todayRows = Array(snap.allDayEvents.prefix(3)) + snap.upcomingTimedEvents(at: now)
-      for event in todayRows.prefix(capacity) {
+      for event in todayRows.prefix(renderLimit) {
         items.append(.event(event, dimmed: false))
       }
       appendPeek(snap.tomorrowRows, label: "明日")
@@ -588,17 +598,11 @@ struct ScheduleLargeView: View {
         scheduleDisplayRow(item, height: 24, now: now)
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  /// 容量を超えて切れているか
-  private var isTruncated: Bool {
-    if snap.todayScheduleFinished(at: now) {
-      return snap.tomorrowRows.count > capacity
-    }
-    let todayCount = min(3, snap.allDayEvents.count) + snap.upcomingTimedEvents(at: now).count
-    return todayCount > capacity
-  }
-
+  /// stale の帯（カード下端の全幅帯。文字11ptスレート、上下余白6pt、
+  /// 左端はカード内容と揃える）
   private var staleBand: some View {
     HStack(spacing: 4) {
       Image(systemName: "arrow.clockwise")
@@ -608,7 +612,18 @@ struct ScheduleLargeView: View {
       Spacer(minLength: 0)
     }
     .foregroundStyle(DashColor.slate)
-    .frame(height: 22)
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(height: 26)
+    .background(
+      RoundedRectangle(cornerRadius: 10)
+        .fill(DashColor.glassFill)
+        .overlay(
+          RoundedRectangle(cornerRadius: 10)
+            .strokeBorder(DashColor.glassBorder, lineWidth: 1)
+        )
+    )
   }
 }
 

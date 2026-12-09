@@ -215,6 +215,7 @@ struct MarkButton: View {
 /// 題名の2行表示（教材名は小さく細く／内容は13pt semibold・墨色）。
 /// 期限超過の朱はリスト行（中・大）の題名にだけ適用し、小カードの
 /// 内容は墨色のままにする。長い題名は0.75倍まで縮小→省略。
+/// 行高は教材14＋間隔1＋内容17＝32pt固定で、状態によらず揃える。
 struct TwoLineTitle: View {
   var material: String
   var content: String
@@ -228,12 +229,14 @@ struct TwoLineTitle: View {
           .foregroundStyle(DashColor.slate)
           .lineLimit(1)
           .minimumScaleFactor(0.75)
+          .frame(height: 14, alignment: .leading)
       }
       Text(content)
         .font(.system(size: contentSize, weight: .semibold))
         .foregroundStyle(DashColor.ink)
         .lineLimit(1)
         .minimumScaleFactor(0.75)
+        .frame(height: 17, alignment: .leading)
     }
   }
 }
@@ -279,14 +282,14 @@ struct OneLineTitle: View {
 }
 
 /// 統計の2行形（完了／実績。ラベル10pt・数値11.5pt）。
-/// 2行とも高さ14pt固定・ベースライン揃えで、横のボタンと
+/// 2行とも高さ15pt固定・上下中央揃えで、横のボタンと
 /// 上下中央軸が揃うよう全体の高さを30ptに固定する。
 struct StatsTwoLines: View {
   var snap: DashSnapshot
   var now: Date
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 2) {
+    VStack(alignment: .leading, spacing: 0) {
       statsRow(label: "完了", value: "\(snap.doneCountValue)件")
       if let actual = snap.actualText(at: now) {
         statsRow(label: "実績", value: actual)
@@ -296,7 +299,7 @@ struct StatsTwoLines: View {
   }
 
   private func statsRow(label: String, value: String) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 4) {
+    HStack(alignment: .center, spacing: 4) {
       Text(label)
         .font(.system(size: 10))
         .foregroundStyle(DashColor.slate)
@@ -305,7 +308,7 @@ struct StatsTwoLines: View {
         .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
         .foregroundStyle(DashColor.ink)
     }
-    .frame(height: 14, alignment: .center)
+    .frame(height: 15, alignment: .center)
     // 小ウィジェットでボタンと並んでも省略されないよう幅を確保する
     .fixedSize(horizontal: true, vertical: false)
   }
@@ -410,7 +413,9 @@ struct TimerControlPair: View {
   }
 }
 
-/// 古いスナップショットの表示（明るい世界観版）
+/// 古いスナップショットの表示（明るい世界観版）。
+/// ガラスカード全幅で、更新案内はカード下端の全幅の帯に置く
+/// （文字11ptスレート、上下余白6pt、左端はカード内容と揃える）。
 struct DashStaleView: View {
   @Environment(\.widgetFamily) private var family
   var message: String = "今日のタスクを表示します"
@@ -423,19 +428,49 @@ struct DashStaleView: View {
       case .accessoryCircular:
         Image(systemName: "arrow.clockwise")
       default:
-        VStack(alignment: .leading, spacing: 4) {
-          Image(systemName: "timer")
-            .font(.title3)
-            .foregroundStyle(DashColor.blue)
-          Text("アプリを開いて更新")
-            .font(.caption.bold())
-            .foregroundStyle(DashColor.ink)
-          Text(message)
-            .font(.caption2)
-            .foregroundStyle(DashColor.slate)
+        GlassCard {
+          VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+              ZStack {
+                Circle()
+                  .fill(Color(red: 59 / 255, green: 91 / 255, blue: 1).opacity(0.08))
+                  .overlay(
+                    Circle().strokeBorder(
+                      Color(red: 59 / 255, green: 91 / 255, blue: 1).opacity(0.18), lineWidth: 1)
+                  )
+                  .frame(width: 28, height: 28)
+                Image(systemName: "arrow.clockwise")
+                  .font(.system(size: 12, weight: .semibold))
+                  .foregroundStyle(DashColor.blue)
+              }
+              Text("アプリを開いて更新")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DashColor.ink)
+              Spacer(minLength: 0)
+            }
+            .padding(12)
+            Spacer(minLength: 0)
+            HStack(spacing: 4) {
+              Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(DashColor.slate)
+              Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.45))
+            .overlay(alignment: .top) {
+              Rectangle()
+                .fill(DashColor.slate.opacity(0.2))
+                .frame(height: 1)
+            }
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+          .clipShape(RoundedRectangle(cornerRadius: 14))
         }
         .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
     .widgetURL(URL(string: "musedash://"))
@@ -443,98 +478,98 @@ struct DashStaleView: View {
 }
 
 /// 完了リストの下部を溶かす表示（B: フェードのみ、ぼかし層なし。
-/// 2026-12-09 本人確定）。切れている場合だけ、リスト下端＝カード下端に
-/// 合わせて最後の30ptで透明へ落とす。リスト途中で溶かして下に空白を
-/// 残す形は使わない。fadeStartOverride 指定時はその位置から溶かす
-/// （タスク中・全完了は 58pt→92pt）。
+/// 2026-12-09 本人確定）。リストは下端まで詰め、最後の完全行の直後から
+/// 下端で完全透明になるまで滑らかに溶ける。部分行はグラデーションの
+/// 中で溶け切り、文字が水平に切断されて見えない。全項目が収まる
+/// 場合はフェードなし。
 ///
-/// マスクはチェックボックス列を含む全幅・全高の明示フレームへかける。
-/// 以前は行内のチェック（44pt判定枠のはみ出し＋scaleEffect）が
-/// マスクの効き範囲とずれ、縁だけ鮮明に残って不自然だった
-/// （2026-12-09 本人指摘）。visibleHeight 指定時は最後の行を
-/// カード下端で切り落として溶かす（大・計測中の予算埋め用）。
+/// マスクはリスト全体（チェックの縁・判定枠を含む全要素）を包む
+/// 最外層のコンテナに compositingGroup＋グラデーションマスクでかける。
+/// 要素ごとにマスクすると判定枠のはみ出し等がマスク外に残って
+/// 不自然になるため（2026-12-09 本人指摘）。マスクは見た目だけに
+/// 効かせ、タップ判定は消さない（フェード域の可視部分は判定を残す）。
 struct DissolvingList<Row: View>: View {
   var rows: [DashSnapshot.RecentCompleted]
   var rowHeight: CGFloat = 26
-  var maxRows: Int = 4
-  /// フェード開始位置（リスト上端からの pt）。nil なら下端合わせ
-  var fadeStartOverride: CGFloat? = nil
-  /// フェード遷移の長さ（pt）
-  var fadeLength: CGFloat = 30
-  /// 表示高さ（pt）。nil なら行数×行高。指定時はこの高さで切り落とす
+  /// 描画する行数の上限（完全行＋部分行1つまで）
+  var maxRows: Int = Int.max
+  /// 表示高さ（pt）。nil なら全行分の高さ
   var visibleHeight: CGFloat? = nil
   @ViewBuilder var row: (DashSnapshot.RecentCompleted) -> Row
 
-  private var shownCount: Int { min(maxRows, rows.count) }
-  private var contentHeight: CGFloat { rowHeight * CGFloat(max(shownCount, 1)) }
-  private var totalHeight: CGFloat { visibleHeight ?? contentHeight }
+  private var viewport: CGFloat {
+    visibleHeight ?? rowHeight * CGFloat(min(rows.count, maxRows))
+  }
   private var truncated: Bool {
-    rows.count > shownCount || contentHeight > totalHeight + 0.5
+    CGFloat(rows.count) * rowHeight > viewport + 0.5 || rows.count > maxRows
+  }
+  /// 完全に見える行数。切れている場合は最後の1行を部分行として溶かす
+  private var fullRows: Int {
+    truncated ? max(0, Int(ceil(viewport / rowHeight)) - 1) : min(rows.count, maxRows)
+  }
+  private var renderCount: Int {
+    truncated ? min(rows.count, maxRows, fullRows + 1) : min(rows.count, maxRows)
   }
 
   var body: some View {
-    let total = totalHeight
-    Group {
-      if fadeStartOverride == nil, !truncated {
-        list
-      } else {
-        let fadeStart = fadeStartOverride ?? (total - fadeLength)
-        let startLoc = max(0, min(1, fadeStart / total))
-        let endLoc = max(startLoc, min(1, (fadeStart + fadeLength) / total))
-        list.mask(
-          LinearGradient(
-            stops: [
-              .init(color: .black, location: 0),
-              .init(color: .black, location: startLoc),
-              .init(color: .clear, location: endLoc),
-            ],
-            startPoint: .top, endPoint: .bottom
-          )
-        )
-      }
-    }
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .frame(height: total, alignment: .topLeading)
-    .clipped()
-  }
-
-  private var list: some View {
+    let vp = max(viewport, 1)
+    let fadeStart = CGFloat(fullRows) * rowHeight
     VStack(alignment: .leading, spacing: 0) {
-      ForEach(Array(rows.prefix(maxRows).enumerated()), id: \.offset) { _, item in
+      ForEach(Array(rows.prefix(renderCount).enumerated()), id: \.offset) { _, item in
         row(item)
           .frame(maxWidth: .infinity, alignment: .leading)
           .frame(height: rowHeight)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+    .compositingGroup()
+    .frame(height: vp, alignment: .topLeading)
+    .clipped()
+    .mask(
+      truncated
+        ? LinearGradient(
+            stops: [
+              .init(color: .black, location: 0),
+              .init(color: .black, location: min(1, fadeStart / vp)),
+              .init(color: .clear, location: 1),
+            ],
+            startPoint: .top, endPoint: .bottom
+          )
+        : LinearGradient(colors: [.black, .black], startPoint: .top, endPoint: .bottom)
+    )
+    .compositingGroup()
   }
 }
 
-/// リストの下部が切れる箇所の溶け方（B: フェードのみ）。カード下端に
-/// 合わせ、最後の30ptで透明へ落とす。totalHeight は下余白を含めた
-/// カード下端までの高さで、修飾するビューもその高さを持つこと。
-/// マスクは全幅へ効かせ、チェックボックスの縁も一緒に溶かす。
+/// リストの下部が切れる箇所の溶け方（B: フェードのみ）。
+/// fadeStart は「最後の完全行の直後」の位置（上余白を含む座標）で、
+/// そこから下端（totalHeight）で完全透明になる。マスクは全要素を
+/// 包む最外層に compositingGroup＋グラデーションマスクでかけ、
+/// チェックの縁も一緒に溶かす。判定は消さない。
 struct BottomDissolve: ViewModifier {
   var active: Bool
   var totalHeight: CGFloat
-  var fadeLength: CGFloat = 30
+  /// フェード開始位置（最後の完全行の直後）
+  var fadeStart: CGFloat
 
   func body(content: Content) -> some View {
-    if active, totalHeight > fadeLength {
+    if active, totalHeight > 1 {
       content
         .frame(maxWidth: .infinity, alignment: .leading)
+        .compositingGroup()
         .frame(height: totalHeight, alignment: .topLeading)
         .clipped()
         .mask(
           LinearGradient(
             stops: [
               .init(color: .black, location: 0),
-              .init(color: .black, location: (totalHeight - fadeLength) / totalHeight),
+              .init(color: .black, location: max(0, min(1, fadeStart / totalHeight))),
               .init(color: .clear, location: 1),
             ],
             startPoint: .top, endPoint: .bottom
           )
         )
+        .compositingGroup()
     } else {
       content
     }
@@ -542,8 +577,8 @@ struct BottomDissolve: ViewModifier {
 }
 
 extension View {
-  func bottomDissolve(active: Bool, totalHeight: CGFloat, fadeLength: CGFloat = 30) -> some View {
-    modifier(BottomDissolve(active: active, totalHeight: totalHeight, fadeLength: fadeLength))
+  func bottomDissolve(active: Bool, totalHeight: CGFloat, fadeStart: CGFloat) -> some View {
+    modifier(BottomDissolve(active: active, totalHeight: totalHeight, fadeStart: fadeStart))
   }
 }
 

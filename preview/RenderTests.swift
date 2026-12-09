@@ -392,6 +392,7 @@ final class RenderTests: XCTestCase {
       try render(
         TimerLockScreenView(materialName: "解釈ポラリス1", taskName: "THEME 25", state: s)
           .padding(14)
+          .frame(width: 338, height: 120, alignment: .topLeading)
           .background(DashColor.ground),
         size: CGSize(width: 338, height: 120),
         name: "liveactivity-lockscreen-\(tag)"

@@ -145,10 +145,14 @@ struct CountdownSmallView: View {
           .frame(height: 50)
         Spacer(minLength: 0)
         if stale {
-          Text("アプリを開いて更新")
-            .font(.system(size: 11))
-            .foregroundStyle(DashColor.slate)
-            .frame(height: 28)
+          HStack(spacing: 4) {
+            Image(systemName: "arrow.clockwise")
+              .font(.system(size: 10))
+            Text("アプリを開いて更新")
+              .font(.system(size: 11))
+          }
+          .foregroundStyle(DashColor.slate)
+          .frame(height: 28)
         } else {
           VStack(spacing: 1) {
             statsRow(label: "残り", value: "\(snap.remainingCount)件")
@@ -270,38 +274,54 @@ struct CountdownMediumView: View {
         rightNormal(snap)
       }
     } else {
-      VStack(alignment: .leading, spacing: 4) {
+      VStack(alignment: .leading, spacing: 0) {
         Text("今日のタスク")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
-        Text("アプリを開いて更新")
-          .font(.system(size: 11))
-          .foregroundStyle(DashColor.slate)
+          .frame(height: 16, alignment: .leading)
         Spacer(minLength: 0)
+        HStack(spacing: 4) {
+          Image(systemName: "arrow.clockwise")
+            .font(.system(size: 10))
+          Text("アプリを開いて更新")
+            .font(.system(size: 11))
+          Spacer(minLength: 0)
+        }
+        .foregroundStyle(DashColor.slate)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+          RoundedRectangle(cornerRadius: 8)
+            .fill(Color.white.opacity(0.5))
+        )
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 
   private func rightHeader(_ snap: DashSnapshot) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 4) {
+    HStack(alignment: .center, spacing: 4) {
       if snap.timer.isActive {
         TimerStateGlyph(paused: snap.timer.isPaused)
         Text(snap.timer.isPaused ? "一時停止中" : "計測中")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
           .fixedSize(horizontal: true, vertical: false)
+          .frame(height: 16, alignment: .leading)
       } else {
         Text("今日のタスク")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
           .fixedSize(horizontal: true, vertical: false)
+          .frame(height: 16, alignment: .leading)
       }
       Spacer(minLength: 2)
       Text("残り\(snap.remainingCount)件")
         .font(.system(size: 14, weight: .semibold).monospacedDigit())
         .foregroundStyle(DashColor.ink)
         .fixedSize(horizontal: true, vertical: false)
+        .frame(height: 16, alignment: .trailing)
     }
     .frame(height: 16)
   }
@@ -329,28 +349,40 @@ struct CountdownMediumView: View {
           .foregroundStyle(DashColor.slate)
         Spacer(minLength: 0)
       } else if snap.remainingCount == 0 {
-        Spacer().frame(height: 8)
+        Spacer().frame(height: 6)
+        // タスク小・全完了と同じ配置（実績と件数は横並び1段、
+        // リストはその下で2行＋フェード）
         VStack(alignment: .leading, spacing: 0) {
-          VStack(alignment: .leading, spacing: 2) {
+          VStack(alignment: .leading, spacing: 0) {
             Text("今日の実績")
               .font(.system(size: 11))
               .foregroundStyle(DashColor.slate)
-            if let actual = snap.actualText(at: now) {
-              Text(actual)
-                .font(.system(size: 30, weight: .semibold).monospacedDigit())
-                .foregroundStyle(DashColor.ink)
+              .frame(height: 13, alignment: .leading)
+            HStack(alignment: .lastTextBaseline, spacing: 6) {
+              if let actual = snap.actualText(at: now) {
+                Text(actual)
+                  .font(.system(size: 30, weight: .semibold).monospacedDigit())
+                  .foregroundStyle(DashColor.ink)
+              }
+              Spacer(minLength: 4)
+              Text("\(snap.doneCountValue)件完了")
+                .font(.system(size: 12))
+                .foregroundStyle(DashColor.slate)
             }
-            Text("\(snap.doneCountValue)件完了")
-              .font(.system(size: 11.5))
-              .foregroundStyle(DashColor.slate)
+            .frame(height: 35, alignment: .leading)
           }
-          .frame(height: 56, alignment: .topLeading)
-          Spacer().frame(height: 6)
-          DissolvingList(rows: snap.recentCompletedList, rowHeight: 20, maxRows: 3, visibleHeight: 40) { item in
+          .frame(height: 48, alignment: .topLeading)
+          Spacer().frame(height: 4)
+          DissolvingList(
+            rows: snap.recentCompletedList,
+            rowHeight: 20,
+            maxRows: 3,
+            visibleHeight: snap.recentCompletedList.count > 2 ? 56 : CGFloat(snap.recentCompletedList.count) * 20
+          ) { item in
             CompletedRow(item: item, showElapsed: false)
           }
+          .frame(height: 56, alignment: snap.recentCompletedList.count > 2 ? .topLeading : .center)
         }
-        Spacer(minLength: 0)
       } else if let next = snap.remainingTasks.first {
         Spacer(minLength: 0)
         GlassCard {

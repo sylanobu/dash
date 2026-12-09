@@ -122,7 +122,7 @@ struct SmallView: View {
   }
 
   private var header: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 4) {
+    HStack(alignment: .center, spacing: 4) {
       if snap.timer.isActive {
         // 一時停止中は灰色ポチではなく青い❚❚記号（小は文字あり可）
         TimerStateGlyph(paused: snap.timer.isPaused)
@@ -130,17 +130,20 @@ struct SmallView: View {
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
           .fixedSize(horizontal: true, vertical: false)
+          .frame(height: 16, alignment: .leading)
       } else {
         Text("今日のタスク")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
           .fixedSize(horizontal: true, vertical: false)
+          .frame(height: 16, alignment: .leading)
       }
       Spacer(minLength: 2)
       Text("残り\(snap.remainingCount)件")
         .font(.system(size: 14, weight: .semibold).monospacedDigit())
         .foregroundStyle(DashColor.ink)
         .fixedSize(horizontal: true, vertical: false)
+        .frame(height: 16, alignment: .trailing)
     }
     .frame(height: 16)
   }
@@ -165,9 +168,8 @@ struct SmallView: View {
           .foregroundStyle(DashColor.slate)
         Spacer(minLength: 0)
       } else if snap.remainingCount == 0 {
-        Spacer().frame(height: 8)
+        Spacer().frame(height: 6)
         allDoneBody
-        Spacer(minLength: 0)
       } else if let next = snap.remainingTasks.first {
         Spacer(minLength: 0)
         // 白ボックス52pt（68pt帯の中央）
@@ -193,28 +195,37 @@ struct SmallView: View {
     }
   }
 
-  /// 全完了（小）: 実績ブロック＋完了リストで下まで埋める。
-  /// 見出し16＋間隔8＋実績56＋間隔6＋リスト40＝126（内側130）
+  /// 全完了（小）: 実績ブロックを上段に固定し、実績と件数は横並び1段。
+  /// リストはその下で重ならない配置（2行＋フェード）。
+  /// 内訳: 見出し16＋間隔6＋実績48（ラベル13＋数字35）＋間隔4＋リスト56＝130
   private var allDoneBody: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      VStack(alignment: .leading, spacing: 2) {
+    let completed = snap.recentCompletedList
+    let listHeight: CGFloat = completed.count > 2 ? 56 : CGFloat(completed.count) * 20
+    return VStack(alignment: .leading, spacing: 0) {
+      VStack(alignment: .leading, spacing: 0) {
         Text("今日の実績")
           .font(.system(size: 11))
           .foregroundStyle(DashColor.slate)
-        if let actual = snap.actualText(at: now) {
-          Text(actual)
-            .font(.system(size: 30, weight: .semibold).monospacedDigit())
-            .foregroundStyle(DashColor.ink)
+          .frame(height: 13, alignment: .leading)
+        HStack(alignment: .lastTextBaseline, spacing: 6) {
+          if let actual = snap.actualText(at: now) {
+            Text(actual)
+              .font(.system(size: 30, weight: .semibold).monospacedDigit())
+              .foregroundStyle(DashColor.ink)
+          }
+          Spacer(minLength: 4)
+          Text("\(snap.doneCountValue)件完了")
+            .font(.system(size: 12))
+            .foregroundStyle(DashColor.slate)
         }
-        Text("\(snap.doneCountValue)件完了")
-          .font(.system(size: 11.5))
-          .foregroundStyle(DashColor.slate)
+        .frame(height: 35, alignment: .leading)
       }
-      .frame(height: 56, alignment: .topLeading)
-      Spacer().frame(height: 6)
-      DissolvingList(rows: snap.recentCompletedList, rowHeight: 20, maxRows: 3, visibleHeight: 40) { item in
+      .frame(height: 48, alignment: .topLeading)
+      Spacer().frame(height: 4)
+      DissolvingList(rows: completed, rowHeight: 20, maxRows: 3, visibleHeight: listHeight) { item in
         CompletedRow(item: item, showElapsed: false)
       }
+      .frame(height: 56, alignment: completed.count > 2 ? .topLeading : .center)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -275,20 +286,23 @@ struct MediumView: View {
   }
 
   /// 通常: 見出し20＋間隔6＋カード108（全完了と同一ジオメトリ。
-  /// 全完了側の位置を正として通常側を合わせる。2026-12-09 本人指示）
+  /// 全完了側の位置を正として通常側を合わせる。2026-12-09 本人指示）。
+  /// カード内は上余白6＋3行×28＝90 まで完全表示し、4行目を下端18ptで
+  /// 溶かす（フェード開始は3行目の直後＝90pt）。
   private var normalBody: some View {
     VStack(alignment: .leading, spacing: 6) {
       header
       GlassCard {
         VStack(spacing: 0) {
           ForEach(Array(snap.remainingTasks.prefix(4).enumerated()), id: \.offset) { _, task in
-            TaskRow(snap: snap, task: task, height: 30)
+            TaskRow(snap: snap, task: task, height: 28)
           }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 9)
+        .padding(.top, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 108, alignment: .topLeading)
-        .bottomDissolve(active: snap.remainingTasks.count > 3, totalHeight: 108)
+        .bottomDissolve(active: snap.remainingTasks.count > 3, totalHeight: 108, fadeStart: 90)
       }
       Spacer(minLength: 0)
     }
@@ -369,7 +383,7 @@ struct MediumView: View {
 
   /// 全完了: 見出し20＋間隔6＋カード108（通常と同一ジオメトリ）。
   /// 左の実績ブロックはカード内で上下中央、右の完了リストは
-  /// 高さ96（行24×4）で 58pt→92pt フェード（下端一致）
+  /// 高さ96（3行完全表示＋4行目を下端24ptで溶かす）
   private var allDoneBody: some View {
     VStack(alignment: .leading, spacing: 6) {
       allDoneHeader
@@ -389,7 +403,7 @@ struct MediumView: View {
               .foregroundStyle(DashColor.slate)
           }
           .frame(width: 110, alignment: .leading)
-          DissolvingList(rows: snap.recentCompletedList, rowHeight: 24, maxRows: 4, fadeStartOverride: 58, fadeLength: 34, visibleHeight: 96) { item in
+          DissolvingList(rows: snap.recentCompletedList, rowHeight: 24, maxRows: 4, visibleHeight: 96) { item in
             CompletedRow(item: item, showElapsed: false)
           }
         }
@@ -609,12 +623,13 @@ struct LargeView: View {
   @ViewBuilder
   private func remainingSection(_ plan: CardPlan) -> some View {
     let dissolve = plan.remainingTruncated && plan.completedRows == 0 && plan.materialRows == 0 && !plan.showNext
+    let total = plan.rowHeight * CGFloat(plan.remaining.count)
     VStack(alignment: .leading, spacing: 0) {
       ForEach(Array(plan.remaining.enumerated()), id: \.offset) { _, task in
         TaskRow(snap: snap, task: task, height: plan.rowHeight)
       }
     }
-    .bottomDissolve(active: dissolve, totalHeight: plan.rowHeight * CGFloat(plan.remaining.count))
+    .bottomDissolve(active: dissolve, totalHeight: total, fadeStart: total - plan.rowHeight)
   }
 
   @ViewBuilder
