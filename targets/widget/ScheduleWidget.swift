@@ -298,14 +298,16 @@ struct ScheduleSmallView: View {
   /// 右上は日付だけにする（2026-12-09 本人指示）
   private func nextBody(_ next: DashSnapshot.Event) -> some View {
     scaffold {
-      HStack(spacing: 4) {
+      HStack(alignment: .center, spacing: 4) {
         Text("次の予定")
           .font(.system(size: 11))
           .foregroundStyle(DashColor.slate)
+          .frame(height: 16, alignment: .leading)
         Spacer(minLength: 4)
         Text(DashSnapshot.slashDateText(now))
           .font(.system(size: 11).monospacedDigit())
           .foregroundStyle(DashColor.slate)
+          .frame(height: 16, alignment: .trailing)
       }
     } block: {
       heroBlock(
@@ -321,14 +323,16 @@ struct ScheduleSmallView: View {
 
   private func allDayBody(_ allDay: DashSnapshot.Event) -> some View {
     scaffold {
-      HStack(spacing: 4) {
+      HStack(alignment: .center, spacing: 4) {
         Text("次の予定")
           .font(.system(size: 11))
           .foregroundStyle(DashColor.slate)
+          .frame(height: 16, alignment: .leading)
         Spacer(minLength: 4)
         Text(DashSnapshot.slashDateText(now))
           .font(.system(size: 11).monospacedDigit())
           .foregroundStyle(DashColor.slate)
+          .frame(height: 16, alignment: .trailing)
       }
     } block: {
       heroBlock(timeText: "終日", title: allDay.title)
@@ -339,14 +343,16 @@ struct ScheduleSmallView: View {
 
   private var tomorrowBody: some View {
     scaffold {
-      HStack(spacing: 4) {
+      HStack(alignment: .center, spacing: 4) {
         Text("明日の予定")
           .font(.system(size: 12, weight: .semibold))
           .foregroundStyle(DashColor.vermilion)
+          .frame(height: 16, alignment: .leading)
         Spacer(minLength: 4)
         Text(DashSnapshot.slashDateText(snap.tomorrowDate(at: now)))
           .font(.system(size: 11).monospacedDigit())
           .foregroundStyle(DashColor.slate)
+          .frame(height: 16, alignment: .trailing)
       }
     } block: {
       if let first = snap.tomorrowRows.first {
@@ -359,24 +365,41 @@ struct ScheduleSmallView: View {
           title: first.title
         )
       } else {
-        Text("予定はありません")
-          .font(.system(size: 13))
-          .foregroundStyle(DashColor.slate)
+        emptyHeroText
       }
     } bottom: {
       bottomList(Array(snap.tomorrowRows.dropFirst()))
     }
   }
 
-  private var emptyBody: some View {
-    VStack(spacing: 0) {
-      Spacer(minLength: 0)
+  /// 空状態の主役位置（題名の開始位置に揃える）
+  private var emptyHeroText: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Spacer().frame(height: 22)
       Text("予定はありません")
         .font(.system(size: 13))
         .foregroundStyle(DashColor.slate)
-      Spacer(minLength: 0)
     }
-    .frame(maxWidth: .infinity)
+  }
+
+  private var emptyBody: some View {
+    scaffold {
+      HStack(alignment: .center, spacing: 4) {
+        Text("次の予定")
+          .font(.system(size: 11))
+          .foregroundStyle(DashColor.slate)
+          .frame(height: 16, alignment: .leading)
+        Spacer(minLength: 4)
+        Text(DashSnapshot.slashDateText(now))
+          .font(.system(size: 11).monospacedDigit())
+          .foregroundStyle(DashColor.slate)
+          .frame(height: 16, alignment: .trailing)
+      }
+    } block: {
+      emptyHeroText
+    } bottom: {
+      bottomList([])
+    }
   }
 }
 
@@ -511,10 +534,8 @@ struct ScheduleLargeView: View {
   private var renderLimit: Int { fullCapacity + 1 }
   private var cardHeight: CGFloat { snap.isStale(on: now) ? 262 : 300 }
   private var fadeActive: Bool { displayItems.count > fullCapacity }
-  private var topPad: CGFloat {
-    if fadeActive { return snap.isStale(on: now) ? 2 : 0 }
-    return (cardHeight - CGFloat(fullCapacity) * 24) / 2
-  }
+  /// 先頭行の位置は切れるかどうかによらず固定する
+  private var topPad: CGFloat { snap.isStale(on: now) ? 11 : 4 }
   private var fadeStart: CGFloat { topPad + CGFloat(fullCapacity) * 24 }
 
   var body: some View {

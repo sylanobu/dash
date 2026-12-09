@@ -162,11 +162,20 @@ struct SmallView: View {
     VStack(alignment: .leading, spacing: 0) {
       header
       if snap.tasks.isEmpty {
+        // 空状態でもカードの位置・高さは通常と同一に固定する
         Spacer(minLength: 0)
-        Text("タスクはありません")
-          .font(.system(size: 13))
-          .foregroundStyle(DashColor.slate)
+        GlassCard {
+          Text("タスクはありません")
+            .font(.system(size: 13))
+            .foregroundStyle(DashColor.slate)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 52)
+        }
         Spacer(minLength: 0)
+        bottomRow {
+          Color.clear.frame(width: 32, height: 38)
+        }
       } else if snap.remainingCount == 0 {
         Spacer().frame(height: 6)
         allDoneBody
@@ -226,6 +235,7 @@ struct SmallView: View {
         CompletedRow(item: item, showElapsed: false)
       }
       .frame(height: 56, alignment: completed.count > 2 ? .topLeading : .center)
+      Spacer().frame(height: 4)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -418,10 +428,16 @@ struct MediumView: View {
   private var emptyBody: some View {
     VStack(alignment: .leading, spacing: 6) {
       header
-      Spacer(minLength: 0)
-      Text("タスクはありません")
-        .font(.system(size: 13))
-        .foregroundStyle(DashColor.slate)
+      // 空状態でもカードの位置・高さは通常と同一に固定する
+      GlassCard {
+        Text("タスクはありません")
+          .font(.system(size: 13))
+          .foregroundStyle(DashColor.slate)
+          .padding(.horizontal, 12)
+          .padding(.top, 10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .frame(height: 108, alignment: .topLeading)
+      }
       Spacer(minLength: 0)
     }
   }
@@ -616,7 +632,8 @@ struct LargeView: View {
       completedVisibleHeight: completedVisibleHeight,
       materialRows: materialRows,
       showNext: showNext,
-      topPad: budget > 8 ? budget / 2 : 0
+      // 先頭行の位置は状態によらず固定する（余りは下端で受ける）
+      topPad: 0
     )
   }
 

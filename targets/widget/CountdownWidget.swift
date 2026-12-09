@@ -343,11 +343,20 @@ struct CountdownMediumView: View {
     VStack(alignment: .leading, spacing: 0) {
       rightHeader(snap)
       if snap.tasks.isEmpty {
+        // 空状態でもカードの位置・高さは通常と同一に固定する
         Spacer(minLength: 0)
-        Text("タスクはありません")
-          .font(.system(size: 12))
-          .foregroundStyle(DashColor.slate)
+        GlassCard {
+          Text("タスクはありません")
+            .font(.system(size: 12))
+            .foregroundStyle(DashColor.slate)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 52)
+        }
         Spacer(minLength: 0)
+        rightBottomRow(snap) {
+          Color.clear.frame(width: 32, height: 38)
+        }
       } else if snap.remainingCount == 0 {
         Spacer().frame(height: 6)
         // タスク小・全完了と同じ配置（実績と件数は横並び1段、
@@ -382,6 +391,7 @@ struct CountdownMediumView: View {
             CompletedRow(item: item, showElapsed: false)
           }
           .frame(height: 56, alignment: snap.recentCompletedList.count > 2 ? .topLeading : .center)
+          Spacer().frame(height: 4)
         }
       } else if let next = snap.remainingTasks.first {
         Spacer(minLength: 0)

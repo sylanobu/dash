@@ -420,6 +420,15 @@ struct DashStaleView: View {
   @Environment(\.widgetFamily) private var family
   var message: String = "今日のタスクを表示します"
 
+  /// 通常状態の見出し高さと一致させる（小16／中20／大22）
+  private var headerHeight: CGFloat {
+    switch family {
+    case .systemSmall: return 16
+    case .systemLarge: return 22
+    default: return 20
+    }
+  }
+
   var body: some View {
     Group {
       switch family {
@@ -430,6 +439,8 @@ struct DashStaleView: View {
       default:
         GlassCard {
           VStack(alignment: .leading, spacing: 0) {
+            // 見出し行は通常状態の見出しと同じ位置・高さに揃える
+            // （状態が変わっても文字がズレない）
             HStack(spacing: 8) {
               ZStack {
                 Circle()
@@ -438,17 +449,19 @@ struct DashStaleView: View {
                     Circle().strokeBorder(
                       Color(red: 59 / 255, green: 91 / 255, blue: 1).opacity(0.18), lineWidth: 1)
                   )
-                  .frame(width: 28, height: 28)
+                  .frame(width: headerHeight, height: headerHeight)
                 Image(systemName: "arrow.clockwise")
-                  .font(.system(size: 12, weight: .semibold))
+                  .font(.system(size: headerHeight * 0.55, weight: .semibold))
                   .foregroundStyle(DashColor.blue)
               }
               Text("アプリを開いて更新")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(DashColor.ink)
+                .frame(height: headerHeight, alignment: .leading)
               Spacer(minLength: 0)
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .frame(height: headerHeight)
             Spacer(minLength: 0)
             HStack(spacing: 4) {
               Text(message)
