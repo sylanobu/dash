@@ -149,6 +149,50 @@ function withAdhocEntitlements(config) {
     });
     // codesign はバンドル内へ書き込むため、スクリプトサンドボックスを
     // アプリターゲットで無効化する（Xcode 26 の既定で有効だと失敗する）。
+    // 一時診断: ウィジェット Swift の型チェック結果をアノテーションへ出す
+    // （CI ログが読めないため。原因が分かったら外す）。入力宣言なしの
+    // スクリプトフェーズはビルド開始直後に走るので、アプリターゲットの
+    // 先頭に置く。
+    const diagName = 'Diag typecheck widget (temporary)';
+    const diagExists = Object.values(
+      project.hash.project.objects.PBXShellScriptBuildPhase || {}
+    ).some(
+      (ph) =>
+        ph &&
+        typeof ph === 'object' &&
+        typeof ph.name === 'string' &&
+        ph.name.includes(diagName)
+    );
+    if (!diagExists) {
+      const diagScript = [
+        'SDK=$(xcrun --sdk iphoneos --show-sdk-path)',
+        'xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios16.4 -module-name DashWidget "$SRCROOT"/../targets/widget/*.swift 2>&1 | head -n 80 | while IFS= read -r line; do echo "::error::DIAG $line"; done',
+        'echo "::error::DIAG typecheck finished"',
+        'xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios16.4 -module-name app "$SRCROOT"/../native-app-intents/*.swift 2>&1 | head -n 80 | while IFS= read -r line; do echo "::error::DIAGAPP $line"; done',
+        'echo "::error::DIAGAPP typecheck finished"',
+      ].join('\n');
+      project.addBuildPhase(
+        [],
+        'PBXShellScriptBuildPhase',
+        diagName,
+        targetUuid,
+        { shellPath: '/bin/sh', shellScript: diagScript, inputPaths: [], outputPaths: [] }
+      );
+      const diagUuid = Object.keys(
+        project.hash.project.objects.PBXShellScriptBuildPhase
+      ).find((uuid) => {
+        const ph = project.hash.project.objects.PBXShellScriptBuildPhase[uuid];
+        return ph && typeof ph.name === 'string' && ph.name.includes(diagName);
+      });
+      const at = project.hash.project.objects.PBXNativeTarget[targetUuid];
+      if (diagUuid && at && Array.isArray(at.buildPhases)) {
+        const entry = at.buildPhases.find((item) => item.value === diagUuid);
+        if (entry) {
+          at.buildPhases = at.buildPhases.filter((item) => item.value !== diagUuid);
+          at.buildPhases.unshift(entry);
+        }
+      }
+    }
     const targetName = String(
       project.hash.project.objects.PBXNativeTarget[targetUuid].name
     ).replace(/"/g, '');
