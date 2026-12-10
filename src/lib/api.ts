@@ -1,4 +1,5 @@
 import { API_BASE } from './config';
+import { BUILD_DATE_ISO } from './version';
 
 // ---------- 型（Worker の /api/data・/api/calendar の返却形状に一致） ----------
 export interface DashTask {
@@ -126,13 +127,55 @@ export class ApiError extends Error {
   }
 }
 
+/** 取得失敗の分類（表示文言と自動リトライ判定に使う） */
+export type FetchFailureKind = 'network' | 'server';
+
+export interface FetchFailure {
+  kind: FetchFailureKind;
+  /** 表示用の補足（HTTP ステータス等） */
+  detail?: string;
+}
+
+/**
+ * 取得失敗を「通信断」と「サーバーエラー」に分ける。
+ * サーバーから応答が返ったもの（ApiError）だけを server とし、
+ * それ以外（fetch 自体の失敗・タイムアウト）は network とする。
+ * 「オフライン」表示は network のときだけ出すための判定。
+ */
+export function classifyFetchFailure(e: unknown): FetchFailure {
+  if (e instanceof ApiError) {
+    return { kind: 'server', detail: `HTTP ${e.status}` };
+  }
+  return { kind: 'network' };
+}
+
+const REQUEST_TIMEOUT_MS = 20000;
+
 async function request(path: string, init?: RequestInit): Promise<any> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(init?.headers as Record<string, string> | undefined),
   };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(API_BASE + path, { ...init, headers });
+  // 応答が返らないまま固まると画面が古い表示のまま止まるため、
+  // 一定時間で打ち切って失敗として扱い、自動リトライへ回す
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (e) {
+    if (e instanceof Error && e.name === 'AbortError') {
+      throw new Error('通信がタイムアウトしました');
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new ApiError(res.status, (data && data.error) || `HTTP ${res.status}`);
@@ -146,6 +189,16 @@ export function get(path: string): Promise<any> {
 
 export function post(path: string, body: unknown): Promise<any> {
   return request(path, { method: 'POST', body: JSON.stringify(body) });
+}
+
+/** ErrorBoundary が捕まえたレンダー例外を Worker へ送る（実機例外の特定用） */
+export function reportClientError(label: string, error: Error): void {
+  void post('/api/client-log', {
+    label,
+    message: error?.message ?? String(error),
+    stack: error?.stack ?? '',
+    build: BUILD_DATE_ISO,
+  }).catch(() => {});
 }
 
 /** パスワード → トークン（Worker の /api/auth/login） */
@@ -587,28 +640,51 @@ function addDaysStr(ymd: string, n: number): string {
 /** タスクの表示名「教材 | タイトル」（Web 版 taskLabel と同じ規則） */
 export function taskLabel(t: DashTask): string {
   const pre = t.material || t.parent || '';
-  return pre && !t.title.startsWith(pre) ? `${pre} | ${t.title}` : t.title;
+  const title = t.title ?? '';
+  return pre && !title.startsWith(pre) ? `${pre} | ${title}` : title;
+}
+
+const taskLabelCollator = new Intl.Collator('ja', { numeric: true });
+
+/** 表示名「教材 | 内容」での名前順比較（教材名が先頭、同一教材内は内容名順） */
+export function compareTaskLabel(a: DashTask, b: DashTask): number {
+  return taskLabelCollator.compare(taskLabel(a), taskLabel(b));
+}
+
+/**
+ * タスク表示順（本人決定 2026-12-10）: 未完了を名前順で上に、
+ * 完了済みは最初から下に置く（完了済み内も名前順）。
+ * 楽観更新で done が変われば即座にこの順へ並び直る。
+ */
+export function sortTasksForDisplay<T extends DashTask>(tasks: T[]): T[] {
+  return [...tasks].sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    return compareTaskLabel(a, b);
+  });
 }
 
 /** タイトルを「教材」と「本文」に分ける（Web 版 TaskRow の tmat/tsep 描き分け用） */
 export function taskLabelParts(t: DashTask): { pre: string; title: string } {
   const pre = t.material || t.parent || '';
-  return pre && !t.title.startsWith(pre)
-    ? { pre, title: t.title }
-    : { pre: '', title: t.title };
+  const title = t.title ?? '';
+  return pre && !title.startsWith(pre)
+    ? { pre, title }
+    : { pre: '', title };
 }
 
 /** 記録の表示名「教材 | 名前」 */
 export function recordLabel(r: DashRecord): string {
-  return r.material && !r.name.startsWith(r.material)
-    ? `${r.material} | ${r.name}`
-    : r.name;
+  const name = r.name ?? '';
+  return r.material && !name.startsWith(r.material)
+    ? `${r.material} | ${name}`
+    : name;
 }
 
 /** 記録名を「教材」と「本文」に分ける */
 export function recordLabelParts(r: DashRecord): { pre: string; title: string } {
   const pre = r.material || '';
-  return pre && !r.name.startsWith(pre)
-    ? { pre, title: r.name }
-    : { pre: '', title: r.name };
+  const name = r.name ?? '';
+  return pre && !name.startsWith(pre)
+    ? { pre, title: name }
+    : { pre: '', title: name };
 }

@@ -22,6 +22,7 @@ import {
   DashTask,
   FetchFailure,
   recordLabelParts,
+  sortTasksForDisplay,
 } from '../lib/api';
 import {
   fetchDataWithCache,
@@ -686,7 +687,7 @@ export default function HomeScreen() {
     const td = data.todayTasks.filter(
       (t) => !(!t.done && t.date && t.date.slice(0, 10) < data.today)
     );
-    return { overdue: ov, todays: td };
+    return { overdue: sortTasksForDisplay(ov), todays: sortTasksForDisplay(td) };
   }, [data]);
 
   const doneN = todays.filter((t) => t.done).length;
@@ -814,7 +815,7 @@ export default function HomeScreen() {
               <View style={styles.tnameRow}>
                 <LiveDot size={8} />
                 <Text style={styles.tname} numberOfLines={1}>
-                  {session.material && !session.name.startsWith(session.material)
+                  {session.material && !(session.name ?? '').startsWith(session.material)
                     ? `${session.material} | ${session.name}`
                     : session.name}
                 </Text>

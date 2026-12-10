@@ -75,7 +75,7 @@ enum WidgetServer {
           let data = json.data(using: .utf8) else {
       return nil
     }
-    return try? JSONDecoder().decode(DashSnapshot.self, from: data)
+    return (try? JSONDecoder().decode(DashSnapshot.self, from: data))?.sortedForDisplay()
   }
 
   static func saveCache(_ snap: DashSnapshot) {
@@ -199,22 +199,22 @@ enum WidgetServer {
         var diag = fetchDiag()
         diag.source = "group"
         saveDiag(diag)
-        return group.normalizingLegacyPaused()
+        return group.normalizingLegacyPaused().sortedForDisplay()
       }
       if let server = await refresh(), server.date == group.date {
         server.save()
-        return server.normalizingLegacyPaused()
+        return server.normalizingLegacyPaused().sortedForDisplay()
       }
-      return group.normalizingLegacyPaused()
+      return group.normalizingLegacyPaused().sortedForDisplay()
     }
     if let server = await refresh() {
       server.save()
-      return server.normalizingLegacyPaused()
+      return server.normalizingLegacyPaused().sortedForDisplay()
     }
     if let cached = cachedSnapshot() {
-      return cached.normalizingLegacyPaused()
+      return cached.normalizingLegacyPaused().sortedForDisplay()
     }
-    return group?.normalizingLegacyPaused()
+    return group?.normalizingLegacyPaused().sortedForDisplay()
   }
 
   // MARK: - 操作送信

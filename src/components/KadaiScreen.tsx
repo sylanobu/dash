@@ -16,6 +16,7 @@ import {
   DashTask,
   FetchFailure,
   MonthResponse,
+  sortTasksForDisplay,
 } from '../lib/api';
 import {
   CachedFetch,
@@ -650,15 +651,19 @@ export default function KadaiScreen() {
   const overdueKadai = useMemo(
     () =>
       mode === 'kadai'
-        ? (data?.kadai || []).filter((k) => !k.done && (k.overdueDays || 0) > 0)
+        ? sortTasksForDisplay(
+            (data?.kadai || []).filter((k) => !k.done && (k.overdueDays || 0) > 0)
+          )
         : [],
     [mode, data]
   );
   const overdueTasks = useMemo(
     () =>
       mode === 'tasks'
-        ? (data?.todayTasks || []).filter(
-            (t) => !t.done && t.date && t.date.slice(0, 10) < today
+        ? sortTasksForDisplay(
+            (data?.todayTasks || []).filter(
+              (t) => !t.done && t.date && t.date.slice(0, 10) < today
+            )
           )
         : [],
     [mode, data, today]
@@ -668,7 +673,9 @@ export default function KadaiScreen() {
       new Set([...overdueKadai.map((k) => k.id), ...overdueTasks.map((t) => t.id)]),
     [overdueKadai, overdueTasks]
   );
-  const dayItems = src.filter((t) => dateOf(t) === sel && !overdueIds.has(t.id));
+  const dayItems = sortTasksForDisplay(
+    src.filter((t) => dateOf(t) === sel && !overdueIds.has(t.id))
+  );
 
   const moveMonth = (nym: string) => {
     setYm(nym);

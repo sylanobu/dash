@@ -1,4 +1,5 @@
 import type { CalEvent, DashData, DashRecord } from './api';
+import { sortTasksForDisplay } from './api';
 import { todayJst } from './date';
 import { isLifeBlock, toIsoLocal } from './lifeBlocks';
 import type { TimerSession } from './timerSessionPlan';
@@ -256,7 +257,7 @@ export function timerSnapFromSession(
 ): WidgetTimerSnap {
   const base = {
     materialName: session.material || session.name || '学習',
-    name: session.name,
+    name: session.name || '',
     materialId: session.materialId,
     material: session.material,
     subject: session.subject,
@@ -326,7 +327,8 @@ export function buildWidgetSnapshot(
         )
         .reduce((s, r) => s + recordMinutes(r), 0)
     );
-  const tasks: WidgetTaskSnap[] = (data?.todayTasks ?? [])
+  // 表示順はアプリ一覧と同じ規則: 未完了を名前順で上に、完了済みは下
+  const tasks: WidgetTaskSnap[] = sortTasksForDisplay(data?.todayTasks ?? [])
     .slice(0, 30)
     .map((t) => ({
       id: t.id,
@@ -334,7 +336,7 @@ export function buildWidgetSnapshot(
       est: t.est ?? 0,
       done: t.done,
       materialId: t.materialId ?? null,
-      material: t.material || '',
+      material: t.material || t.parent || '',
       subject: t.subject || '',
       overdue: !t.done && !!t.date && t.date < today,
       elapsedMinutes: taskElapsed(t.title, t.materialId ?? null),

@@ -425,6 +425,31 @@ struct DashSnapshot: Codable {
     self.date != DashSnapshot.jstDateString(date)
   }
 
+  /// 表示名「教材│内容」（教材名が先頭。並び順のキー）
+  var taskDisplayLabel: (Task) -> String {
+    { task in
+      if let material = task.material, !material.isEmpty, !task.title.hasPrefix(material) {
+        return "\(material)│\(task.title)"
+      }
+      return task.title
+    }
+  }
+
+  /// 表示順（本人決定 2026-12-10）: 未完了を名前順で上に、完了済みは下。
+  /// チェックした瞬間に下へ移動し、未完了に戻せば名前順の位置へ戻る。
+  mutating func sortTasksForDisplay() {
+    tasks.sort { a, b in
+      if a.done != b.done { return !a.done }
+      return taskDisplayLabel(a).localizedStandardCompare(taskDisplayLabel(b)) == .orderedAscending
+    }
+  }
+
+  func sortedForDisplay() -> DashSnapshot {
+    var copy = self
+    copy.sortTasksForDisplay()
+    return copy
+  }
+
   /// タスクの done 変更後に件数・目安分を数え直す（Phase 46 の楽観更新用）
   mutating func recomputeCounts() {
     remainingCount = tasks.filter { !$0.done }.count
@@ -484,9 +509,9 @@ struct DashSnapshot: Codable {
   /// 無いときだけサーバーキャッシュへ落とす。
   static func load() -> DashSnapshot? {
     if let snap = loadFromGroup() {
-      return snap.normalizingLegacyPaused()
+      return snap.normalizingLegacyPaused().sortedForDisplay()
     }
-    return WidgetServer.cachedSnapshot()?.normalizingLegacyPaused()
+    return WidgetServer.cachedSnapshot()?.normalizingLegacyPaused().sortedForDisplay()
   }
 
   /// 一時停止廃止に伴う移行: paused のまま残ったタイマーは、累計を保って
@@ -557,9 +582,9 @@ struct DashSnapshot: Codable {
 
   /// 楽観更新の保存: 全候補の App Group（主）とサーバーキャッシュ（フォールバック）へ書く
   func save() {
-    WidgetServer.saveCache(self)
-    var copy = self
+    var copy = sortedForDisplay()
     copy.version = 3
+    WidgetServer.saveCache(copy)
     guard let data = try? JSONEncoder().encode(copy),
           let json = String(data: data, encoding: .utf8) else {
       return

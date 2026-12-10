@@ -17,7 +17,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { DashData, DashTask } from '../lib/api';
+import { DashData, DashTask, sortTasksForDisplay } from '../lib/api';
 import { SHEET_SPRING } from '../lib/anim';
 import { fmtDateJa, fmtTime, isoJstFromEpochMs } from '../lib/date';
 import { C, FONT, common } from '../lib/theme';
@@ -98,7 +98,7 @@ export default function FocusScreen({
       (t) => !t.done && t.date && t.date.slice(0, 10) < data.today
     );
     const td = data.todayTasks.filter((t) => !t.date || t.date.slice(0, 10) >= data.today);
-    return { overdue: ov, todays: td };
+    return { overdue: sortTasksForDisplay(ov), todays: sortTasksForDisplay(td) };
   }, [data]);
   const doneN = todays.filter((t) => t.done).length;
 
@@ -147,7 +147,7 @@ export default function FocusScreen({
                 <Text style={styles.focusLabel}>いまやってること</Text>
               </View>
               <Text style={[styles.focusTask, wide && { fontSize: 26 }]}>
-                {session.material && !session.name.startsWith(session.material)
+                {session.material && !(session.name ?? '').startsWith(session.material)
                   ? `${session.material} | ${session.name}`
                   : session.name}
               </Text>
