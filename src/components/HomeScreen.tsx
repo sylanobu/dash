@@ -31,7 +31,13 @@ import {
 } from '../lib/dataCache';
 import { cacheNoticeText } from '../lib/dataCachePlan';
 import { useFocusEffect } from 'expo-router';
-import { queuedMessage, runMutation } from '../lib/offlineQueue';
+import {
+  applyPendingToData,
+  getLastMutationAtMs,
+  hasPendingAdds,
+  queuedMessage,
+  runMutation,
+} from '../lib/offlineQueue';
 import { errorReason } from '../lib/errors';
 import { PILL_SPRING } from '../lib/anim';
 import { useAuth } from '../lib/AuthContext';
@@ -242,10 +248,11 @@ export default function HomeScreen() {
         setErr('');
         return false;
       }
-      setData(r.data);
+      // 取得開始後のローカル操作は取得結果へ重ねて巻き戻さない
+      setData(applyPendingToData(r.data));
       const keptLocal = syncOpenRecord(r.data.openRecord, fetchStartedAt);
-      if (keptLocal) {
-        // 取得開始後に開始したタイマーを古い結果で消さない。
+      if (keptLocal || getLastMutationAtMs() > fetchStartedAt || hasPendingAdds()) {
+        // 取得開始後の操作を古い結果で消さない。
         // 少し置いて取り直し、サーバー記録で確定させる
         setTimeout(() => void loadRef.current(), 1500);
       }
@@ -269,7 +276,7 @@ export default function HomeScreen() {
     useCallback(
       async (payload) => {
         if (payload.data) {
-          setData(payload.data);
+          setData(applyPendingToData(payload.data));
           syncOpenRecord(payload.data.openRecord, payload.fetchedAtMs);
           setCachedAt(null);
           setCacheFailure(null);

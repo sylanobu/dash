@@ -26,7 +26,15 @@ import {
   useAutoRefetchWhenCached,
 } from '../lib/dataCache';
 import { cacheNoticeText } from '../lib/dataCachePlan';
-import { MutationOutcome, queuedMessage, runMutation } from '../lib/offlineQueue';
+import {
+  MutationOutcome,
+  applyPendingToData,
+  applyPendingToTasks,
+  getLastMutationAtMs,
+  hasPendingAdds,
+  queuedMessage,
+  runMutation,
+} from '../lib/offlineQueue';
 import { errorReason } from '../lib/errors';
 import { useAuth } from '../lib/AuthContext';
 import {
@@ -134,9 +142,13 @@ export default function KadaiScreen() {
         setDataFailure(r.failure);
         return false;
       }
-      setData(r.data);
+      // 取得開始後のローカル操作は取得結果へ重ねて巻き戻さない
+      setData(applyPendingToData(r.data));
       // 計測中セッションは単一ストアへ同期する（画面ごとの古い複製を参照しない）
-      syncOpenRecord(r.data.openRecord, fetchStartedAt);
+      const keptLocal = syncOpenRecord(r.data.openRecord, fetchStartedAt);
+      if (keptLocal || getLastMutationAtMs() > fetchStartedAt || hasPendingAdds()) {
+        setTimeout(() => void loadData(), 1500);
+      }
       setDataCachedAt(null);
       setDataFailure(null);
       return true;
@@ -637,7 +649,8 @@ export default function KadaiScreen() {
   );
 
   const pack = cache[ym] || { ym, tasks: [], kadai: [] };
-  const src = mode === 'kadai' ? pack.kadai : pack.tasks;
+  // 月取得の結果が古くても、保留中のローカル操作で表示を守る
+  const src = applyPendingToTasks(mode === 'kadai' ? pack.kadai : pack.tasks);
   const dateOf = useCallback(
     (t: DashTask) => (mode === 'kadai' ? t.due || '' : t.date || '').slice(0, 10),
     [mode]

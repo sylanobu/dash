@@ -52,6 +52,8 @@ export interface QueuedMutation {
   label: string;
   enqueuedAt: number;
   attempts: number;
+  /** 直近の送信試行時刻（自動リトライの間隔判定用） */
+  lastAttemptAt?: number;
   status: 'pending' | 'failed';
   lastError?: string;
   /** 恒久失敗時の HTTP ステータス（呼び出し側の 401 判定などを保つ） */
@@ -108,6 +110,22 @@ export function loadQueue(): Promise<void> {
           );
         }
       }
+      // 起動時は新しい試行機会として扱う: 再送で直る見込みのある失敗は
+      // 自動で送信対象へ戻し、試行回数もリセットする（旧バージョンで
+      // 滞留したキューが手動操作なしで解消されるように）
+      let revived = false;
+      items = items.map((i) => {
+        if (i.status === 'failed' && isAutoRetryableFailed(i)) {
+          revived = true;
+          return { ...i, status: 'pending' as const, attempts: 0 };
+        }
+        if (i.status === 'pending' && i.attempts > 0) {
+          revived = true;
+          return { ...i, attempts: 0 };
+        }
+        return i;
+      });
+      if (revived) persist();
       if (m) {
         const parsed: unknown = JSON.parse(m);
         if (parsed && typeof parsed === 'object') {
@@ -139,7 +157,52 @@ function setIdMap(tempId: string, realId: string): void {
 // ---------- エラー分類 ----------
 
 /** 再送可能な失敗でも、これだけ続いたら恒久失敗として次へ進む上限 */
-export const MAX_QUEUE_ATTEMPTS = 3;
+export const MAX_QUEUE_ATTEMPTS = 5;
+
+/**
+ * 失敗として確定した項目のうち、時間をおけば直る見込みがあり
+ * 自動で再送対象へ戻してよいものか。
+ * 通信断（ステータスなし）・5xx・429・401（再ログイン後）は自動復活し、
+ * それ以外の 4xx は本人の判断（破棄/再送）を待つ。
+ */
+export function isAutoRetryableFailed(item: QueuedMutation): boolean {
+  if (item.status !== 'failed') return false;
+  const s = item.lastStatus;
+  return s == null || s >= 500 || s === 429 || s === 401;
+}
+
+/** 自動復活対象の失敗項目を送信対象へ戻す。戻したら true */
+export function reviveAutoRetryable(): boolean {
+  let changed = false;
+  items = items.map((i) => {
+    if (isAutoRetryableFailed(i)) {
+      changed = true;
+      return { ...i, status: 'pending' as const, attempts: 0 };
+    }
+    return i;
+  });
+  if (changed) {
+    persist();
+    emit();
+  }
+  return changed;
+}
+
+/**
+ * 自動送信を今すぐ試みるべきか判定する（定期タイマー/復帰時用）。
+ * - 送信対象が無ければ、自動復活対象を戻して試みる
+ * - 直近の試行から間隔（試行回数に応じたバックオフ）が
+ *   空いていなければ待つ。force のときは間隔を無視する
+ */
+export function prepareAutoRetry(force = false): boolean {
+  const head = items.find((i) => i.status === 'pending');
+  // 失敗として確定した分の自動復活は起動時・フォアグラウンド復帰時だけ
+  // （定期タイマーで無限に再送し続けないため）
+  if (!head) return force ? reviveAutoRetryable() : false;
+  if (force || head.attempts === 0 || head.lastAttemptAt == null) return true;
+  const delay = Math.min(300000, 15000 * 2 ** head.attempts);
+  return Date.now() - head.lastAttemptAt >= delay;
+}
 
 /**
  * 後で再送すれば直る見込みのある失敗か（ネットワーク断・5xx・429）。
@@ -160,6 +223,22 @@ export interface QueuedReason {
   kind: QueuedReasonKind;
   /** 表示用の補足（HTTP ステータス等） */
   detail?: string;
+}
+
+/**
+ * キューに残ったときの表示文。実態に合わせ、
+ * 「オフライン」系の文言は本当に通信できないときだけ出す。
+ */
+export function queuedMessage(reason: QueuedReason | undefined): string {
+  const r: QueuedReason = reason ?? { kind: 'network' };
+  switch (r.kind) {
+    case 'network':
+      return '通信できないため、接続が戻ったら自動で送信します';
+    case 'server':
+      return `サーバーエラーのため、自動で再送します（${r.detail || 'サーバーエラー'}）`;
+    case 'blocked':
+      return '先の変更を送信中です。終わり次第、自動で送信します';
+  }
 }
 
 /** キューに残った理由を、直近の失敗内容から分類する */
@@ -352,11 +431,21 @@ function scheduleCalRefresh(item: QueuedMutation): void {
 
 // ---------- キュー操作 ----------
 
+// ---------- 即時描画の競合対策 ----------
+// ローカル操作（楽観更新）が起きた時刻。再取得結果がこの時刻より
+// 古い取得開始のものなら、取得結果へ保留操作を重ねて巻き戻しを防ぐ。
+let lastMutationAtMs = 0;
+
+export function getLastMutationAtMs(): number {
+  return lastMutationAtMs;
+}
+
 function enqueue(
   kind: MutationKind,
   payload: Record<string, unknown>,
   label: string
 ): QueuedMutation {
+  lastMutationAtMs = Date.now();
   // 同一対象の上書きで足りるものは既存項目を更新して順序を保つ
   const coalesceKey = (it: QueuedMutation): string | null => {
     if (it.kind !== kind) return null;
@@ -427,6 +516,7 @@ export function flushQueue(): Promise<FlushResult> {
         emit();
       } catch (e) {
         item.attempts++;
+        item.lastAttemptAt = Date.now();
         item.lastError = errorMessage(e);
         item.lastStatus = e instanceof api.ApiError ? e.status : undefined;
         if (isQueueableError(e) && item.attempts < MAX_QUEUE_ATTEMPTS) {
@@ -454,6 +544,82 @@ export function flushQueue(): Promise<FlushResult> {
     flushing = null;
   });
   return flushing;
+}
+
+/**
+ * 保留中のローカル操作を取得結果へ重ねる（即時描画の巻き戻し防止）。
+ * 取得開始後に行われた操作はサーバー結果に含まれないことがあるため、
+ * 表示前に保留分を適用して楽観表示を維持する。追加系は取得結果に
+ * まだ現れないため対象外（送信完了後の再取得で現れる。楽観表示は
+ * 画面側のローカル追加が担い、ここでは消さないよう再取得側で守る）。
+ */
+export function applyPendingToTasks<T extends api.DashTask>(tasks: T[]): T[] {
+  const pending = items.filter((i) => i.status === 'pending');
+  if (!pending.length) return tasks;
+  let out = tasks;
+  for (const item of pending) {
+    const p = item.payload;
+    if (item.kind === 'toggle') {
+      const id = String(p.id);
+      const done = !!p.done;
+      out = out.map((t) => (t.id === id ? { ...t, done } : t));
+    } else if (item.kind === 'taskDelete') {
+      const id = String(p.id);
+      out = out.filter((t) => t.id !== id);
+    } else if (item.kind === 'taskSetDate') {
+      const id = String(p.id);
+      const date = String(p.date ?? '');
+      out = out.map((t) => (t.id === id ? { ...t, date } : t));
+    }
+  }
+  return out;
+}
+
+export function applyPendingToData(data: api.DashData): api.DashData {
+  const pending = items.filter((i) => i.status === 'pending');
+  if (!pending.length) return data;
+  let todayRecords = data.todayRecords;
+  for (const item of pending) {
+    const p = item.payload;
+    if (item.kind === 'recordStop') {
+      const id = resolveId(String(p.id));
+      const stoppedAt = typeof p.stoppedAt === 'string' ? p.stoppedAt : null;
+      todayRecords = todayRecords.map((r) =>
+        r.id === id && !r.end && stoppedAt ? { ...r, end: stoppedAt } : r
+      );
+    } else if (item.kind === 'recordDelete') {
+      const id = resolveId(String(p.id));
+      todayRecords = todayRecords.filter((r) => r.id !== id);
+    } else if (item.kind === 'recordUpdate') {
+      const id = resolveId(String(p.id));
+      todayRecords = todayRecords.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              ...(typeof p.name === 'string' ? { name: p.name } : {}),
+              ...(typeof p.start === 'string' && p.start ? { start: p.start } : {}),
+              ...(typeof p.end === 'string' ? { end: p.end || null } : {}),
+              ...(typeof p.memo === 'string' ? { memo: p.memo } : {}),
+            }
+          : r
+      );
+    }
+  }
+  return {
+    ...data,
+    todayTasks: applyPendingToTasks(data.todayTasks),
+    kadai: applyPendingToTasks(data.kadai),
+    todayRecords,
+  };
+}
+
+/** 追加系の保留があるか（取得結果にまだ現れないため再取得が要る） */
+export function hasPendingAdds(): boolean {
+  return items.some(
+    (i) =>
+      i.status === 'pending' &&
+      (i.kind === 'kadaiAdd' || i.kind === 'freetaskAdd' || i.kind === 'recordStart')
+  );
 }
 
 export type MutationOutcome<T> =
@@ -524,9 +690,11 @@ export function pendingOpenRecord(): DashRecord | null {
     if (item.kind === 'recordStart') {
       const p = item.payload;
       open = {
-        id: p.tempId as string,
-        name: p.name as string,
-        start: p.startedAt as string,
+        id: (p.tempId as string) || item.id,
+        // 保留アクション由来で名前が欠けることがある（旧ウィジェットの
+        // 再開アクション等）。表示側の前提を壊さないよう文字列に寄せる
+        name: typeof p.name === 'string' ? p.name : '',
+        start: typeof p.startedAt === 'string' ? p.startedAt : '',
         end: null,
         memo: '',
         materialId: (p.materialId as string | null) ?? null,

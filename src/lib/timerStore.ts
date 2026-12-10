@@ -106,10 +106,30 @@ export async function loadTimerSession(
       if (
         parsed &&
         typeof parsed === 'object' &&
-        typeof (parsed as TimerSession).recordId === 'string' &&
-        typeof (parsed as TimerSession).name === 'string'
+        typeof (parsed as TimerSession).recordId === 'string'
       ) {
-        restored = parsed as TimerSession;
+        // 旧形式・欠けたフィールドでも表示側の前提（文字列・有限の数値）を
+        // 壊さないよう正規化してから復元する
+        const p = parsed as Partial<TimerSession>;
+        const num = (v: unknown, fallback: number) =>
+          typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+        const nowMs = Date.now();
+        restored = {
+          state: p.state === 'paused' ? 'paused' : 'running',
+          recordId: p.recordId as string,
+          name: typeof p.name === 'string' ? p.name : '',
+          materialId: typeof p.materialId === 'string' ? p.materialId : null,
+          material: typeof p.material === 'string' ? p.material : '',
+          subject: typeof p.subject === 'string' ? p.subject : '',
+          ...(typeof p.taskId === 'string' ? { taskId: p.taskId } : {}),
+          segmentStartedAtMs: num(p.segmentStartedAtMs, nowMs),
+          accumulatedMs: num(p.accumulatedMs, 0),
+          firstStartedAtMs: num(p.firstStartedAtMs, num(p.segmentStartedAtMs, nowMs)),
+          ...(typeof p.pausedAtMs === 'number' && Number.isFinite(p.pausedAtMs)
+            ? { pausedAtMs: p.pausedAtMs }
+            : {}),
+          updatedAtMs: num(p.updatedAtMs, nowMs),
+        };
       }
     }
   } catch {
@@ -153,6 +173,17 @@ export function syncOpenRecord(
   fetchStartedAtMs?: number
 ): boolean {
   synced = true;
+  // ローカル操作（開始・終了）の方が取得開始より新しい場合は、
+  // 取得結果で計測状態を巻き戻さない（終了直後の復活・開始直後の消滅防止）。
+  // 呼び出し側は true を受けて少し置いて取り直す。
+  if (
+    fetchStartedAtMs != null &&
+    lastLocalTimerChangeAtMs >= fetchStartedAtMs &&
+    lastLocalTimerChangeAtMs > 0
+  ) {
+    emit();
+    return true;
+  }
   if (rec) {
     openRecord = rec;
     session = sessionFromOpenRecord(session, rec, Date.now());
@@ -189,7 +220,7 @@ export function setOpenRecordLocal(rec: DashRecord | null) {
       const startMs = rec.start ? Date.parse(rec.start) : NaN;
       session = {
         ...session,
-        name: rec.name,
+        name: typeof rec.name === 'string' ? rec.name : '',
         materialId: rec.materialId ?? null,
         material: rec.material || '',
         subject: rec.subject || '',

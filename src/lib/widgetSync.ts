@@ -4,7 +4,11 @@ import { getCalData, refreshCalWeek, subscribeCalData } from './calStore';
 import { API_BASE } from './config';
 import { mondayOf, todayJst } from './date';
 import { scheduleDeadlineRefresh } from './deadlineNotify';
-import { pendingOpenRecord, runMutation } from './offlineQueue';
+import {
+  applyPendingToData,
+  pendingOpenRecord,
+  runMutation,
+} from './offlineQueue';
 import {
   applyServerWidgetSettings,
   effectiveHiddenNames,
@@ -419,10 +423,50 @@ export function noteDashData(d: DashData): void {
 function scheduleWrite(): void {
   if (Platform.OS !== 'ios') return;
   if (writeTimer) clearTimeout(writeTimer);
+  // 即時描画: 同一ティックの連続変化だけをまとめて即書き込む
   writeTimer = setTimeout(() => {
     writeTimer = null;
     void writeSnapshot();
-  }, 250);
+  }, 0);
+}
+
+/** ウィジェット側の保留トグルをデータへ重ねる（楽観表示の巻き戻し防止） */
+function applyWidgetPendingToggles(data: DashData | null): DashData | null {
+  if (!data) return data;
+  const actions = parsePendingActions(readGroupValue(PENDING_KEY));
+  const toggles = actions.filter((a) => a.kind === 'toggle' && a.taskId);
+  if (!toggles.length) return data;
+  const byId = new Map(toggles.map((a) => [a.taskId as string, !!a.done]));
+  const apply = <T extends { id: string; done: boolean }>(list: T[]): T[] =>
+    list.map((t) => (byId.has(t.id) ? { ...t, done: byId.get(t.id) as boolean } : t));
+  return { ...data, todayTasks: apply(data.todayTasks), kadai: apply(data.kadai) };
+}
+
+/** ローカル状態だけでスナップショットを書く（通信なし・即時描画用） */
+async function writeSnapshotNow(): Promise<void> {
+  const effective = applyWidgetPendingToggles(
+    lastData ? applyPendingToData(lastData) : lastData
+  );
+  const snap = buildWidgetSnapshot(
+    effective,
+    getOpenRecord(),
+    Date.now(),
+    currentEvents(),
+    getTimerSession(),
+    examCountdown(),
+    currentEvents(1),
+    currentEvents(2)
+  );
+  writeAuth();
+  // 主経路: App Group へ書いて即リロード（タイマー等のリアルタイム反映）
+  writeGroupValue(SNAPSHOT_KEY, JSON.stringify(snap));
+  // フォールバック用: 設定とタイマー状態をサーバーへも寄せる（変更時のみ送信）
+  void syncWidgetServerSettings().catch(() => {});
+  void syncWidgetTimerState(snap).catch(() => {});
+  verifySnapshotWrite(snap);
+  lastWriteDiag = { ...lastWriteDiag, reloadPresent: reloadWidgets() };
+  await syncBadge(snap);
+  await syncLiveActivity(snap);
 }
 
 async function writeSnapshot(): Promise<void> {
@@ -433,40 +477,26 @@ async function writeSnapshot(): Promise<void> {
   }
   writing = true;
   try {
-    // Phase 46: 保留アクションがある間は先に流して取り直す。
-    // 古いアプリ側データでウィジェットの楽観表示を巻き戻さない。
+    // 即時描画: まずローカル状態だけで書く（ウィジェット・バッジ・
+    // Live Activity が通信を待たない）。ウィジェットの保留トグルは
+    // 重ねて適用するので楽観表示は巻き戻らない。
+    applySnapshotTimer();
+    await writeSnapshotNow();
+    // 裏で整合: ウィジェット保留を流し、変化があれば取り直して書き直す
     const flushed = await flushWidgetActions().catch(() => 0);
     if (flushed > 0) {
       try {
         const fetchStartedAt = Date.now();
-        lastData = await fetchData();
-        syncOpenRecord(lastData.openRecord, fetchStartedAt);
+        const fresh = await fetchData();
+        lastData = applyPendingToData(fresh);
+        syncOpenRecord(fresh.openRecord, fetchStartedAt);
         const pending = pendingOpenRecord();
         if (pending && !getOpenRecord()) setOpenRecordLocal(pending);
       } catch {
         /* 取得できなければ最後の既知データで書く */
       }
+      await writeSnapshotNow();
     }
-    const snap = buildWidgetSnapshot(
-      lastData,
-      getOpenRecord(),
-      Date.now(),
-      currentEvents(),
-      getTimerSession(),
-      examCountdown(),
-      currentEvents(1),
-      currentEvents(2)
-    );
-    writeAuth();
-    // 主経路: App Group へ書いて即リロード（タイマー等のリアルタイム反映）
-    writeGroupValue(SNAPSHOT_KEY, JSON.stringify(snap));
-    // フォールバック用: 設定とタイマー状態をサーバーへも寄せる（変更時のみ送信）
-    void syncWidgetServerSettings().catch(() => {});
-    void syncWidgetTimerState(snap).catch(() => {});
-    verifySnapshotWrite(snap);
-    lastWriteDiag = { ...lastWriteDiag, reloadPresent: reloadWidgets() };
-    await syncBadge(snap);
-    await syncLiveActivity(snap);
   } catch {
     /* ウィジェット同期の失敗でアプリを止めない */
   } finally {
