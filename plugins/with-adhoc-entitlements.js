@@ -102,6 +102,59 @@ function findApplicationTargetUuid(project) {
 }
 
 function withAdhocEntitlements(config) {
+  config = withXcodeProject(config, (cfg) => {
+    // 一時診断: 型チェック結果を Worker の client-log へ送る（CI ログが
+    // 読めないため。原因判明後に外す）
+    const project = cfg.modResults;
+    const targetUuid = findApplicationTargetUuid(project);
+    const diagName = 'Diag typecheck (temporary)';
+    const diagExists = Object.values(
+      project.hash.project.objects.PBXShellScriptBuildPhase || {}
+    ).some(
+      (ph) =>
+        ph &&
+        typeof ph === 'object' &&
+        typeof ph.name === 'string' &&
+        ph.name.includes(diagName)
+    );
+    if (targetUuid && !diagExists) {
+      const diagScript = [
+        'post_log() {',
+        '  LABEL="$1" python3 -c "import json,os,sys; print(json.dumps({\"label\": os.environ[\"LABEL\"], \"message\": \"diag\", \"stack\": sys.stdin.read()[:3900]}))" | curl -s -X POST https://muse-dash.shirakatahidenobu.workers.dev/api/client-log -H "Content-Type: application/json" -d @- >/dev/null || true',
+        '}',
+        'echo "diag phase started" | post_log DIAG-START',
+        'SDK=$(xcrun --sdk iphoneos --show-sdk-path)',
+        'xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios16.4 -module-name DashWidget "$SRCROOT"/../targets/widget/*.swift > /tmp/diag-widget.txt 2>&1 || true',
+        'head -c 3900 /tmp/diag-widget.txt | post_log DIAG-W1',
+        'tail -c +3901 /tmp/diag-widget.txt | head -c 3900 | post_log DIAG-W2',
+        'xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios16.4 -module-name app "$SRCROOT"/../native-app-intents/*.swift > /tmp/diag-app.txt 2>&1 || true',
+        'head -c 3900 /tmp/diag-app.txt | post_log DIAG-A1',
+        'echo "diag phase finished" | post_log DIAG-END',
+      ].join('\n');
+      project.addBuildPhase(
+        [],
+        'PBXShellScriptBuildPhase',
+        diagName,
+        targetUuid,
+        { shellPath: '/bin/sh', shellScript: diagScript, inputPaths: [], outputPaths: [] }
+      );
+      const diagUuid = Object.keys(
+        project.hash.project.objects.PBXShellScriptBuildPhase
+      ).find((uuid) => {
+        const ph = project.hash.project.objects.PBXShellScriptBuildPhase[uuid];
+        return ph && typeof ph.name === 'string' && ph.name.includes(diagName);
+      });
+      const at = project.hash.project.objects.PBXNativeTarget[targetUuid];
+      if (diagUuid && at && Array.isArray(at.buildPhases)) {
+        const entry = at.buildPhases.find((item) => item.value === diagUuid);
+        if (entry) {
+          at.buildPhases = at.buildPhases.filter((item) => item.value !== diagUuid);
+          at.buildPhases.unshift(entry);
+        }
+      }
+    }
+    return cfg;
+  });
   return withXcodeProject(config, (cfg) => {
     const project = cfg.modResults;
     const targetUuid = findApplicationTargetUuid(project);
@@ -149,50 +202,6 @@ function withAdhocEntitlements(config) {
     });
     // codesign はバンドル内へ書き込むため、スクリプトサンドボックスを
     // アプリターゲットで無効化する（Xcode 26 の既定で有効だと失敗する）。
-    // 一時診断: ウィジェット Swift の型チェック結果をアノテーションへ出す
-    // （CI ログが読めないため。原因が分かったら外す）。入力宣言なしの
-    // スクリプトフェーズはビルド開始直後に走るので、アプリターゲットの
-    // 先頭に置く。
-    const diagName = 'Diag typecheck widget (temporary)';
-    const diagExists = Object.values(
-      project.hash.project.objects.PBXShellScriptBuildPhase || {}
-    ).some(
-      (ph) =>
-        ph &&
-        typeof ph === 'object' &&
-        typeof ph.name === 'string' &&
-        ph.name.includes(diagName)
-    );
-    if (!diagExists) {
-      const diagScript = [
-        'SDK=$(xcrun --sdk iphoneos --show-sdk-path)',
-        'xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios16.4 -module-name DashWidget "$SRCROOT"/../targets/widget/*.swift 2>&1 | head -n 80 | while IFS= read -r line; do echo "::error::DIAG $line"; done',
-        'echo "::error::DIAG typecheck finished"',
-        'xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios16.4 -module-name app "$SRCROOT"/../native-app-intents/*.swift 2>&1 | head -n 80 | while IFS= read -r line; do echo "::error::DIAGAPP $line"; done',
-        'echo "::error::DIAGAPP typecheck finished"',
-      ].join('\n');
-      project.addBuildPhase(
-        [],
-        'PBXShellScriptBuildPhase',
-        diagName,
-        targetUuid,
-        { shellPath: '/bin/sh', shellScript: diagScript, inputPaths: [], outputPaths: [] }
-      );
-      const diagUuid = Object.keys(
-        project.hash.project.objects.PBXShellScriptBuildPhase
-      ).find((uuid) => {
-        const ph = project.hash.project.objects.PBXShellScriptBuildPhase[uuid];
-        return ph && typeof ph.name === 'string' && ph.name.includes(diagName);
-      });
-      const at = project.hash.project.objects.PBXNativeTarget[targetUuid];
-      if (diagUuid && at && Array.isArray(at.buildPhases)) {
-        const entry = at.buildPhases.find((item) => item.value === diagUuid);
-        if (entry) {
-          at.buildPhases = at.buildPhases.filter((item) => item.value !== diagUuid);
-          at.buildPhases.unshift(entry);
-        }
-      }
-    }
     const targetName = String(
       project.hash.project.objects.PBXNativeTarget[targetUuid].name
     ).replace(/"/g, '');

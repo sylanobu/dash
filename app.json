@@ -73,8 +73,8 @@
           "enableRemoteNotifications": false
         }
       ],
-      "@bacons/apple-targets",
       "./plugins/with-adhoc-entitlements.js",
+      "@bacons/apple-targets",
       "./plugins/with-dash-app-intents.js"
     ],
     "extra": {
