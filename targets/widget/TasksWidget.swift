@@ -132,7 +132,7 @@ struct SmallView: View {
       if snap.timer.isActive {
         // 一時停止中は灰色ポチではなく青い❚❚記号（小は文字あり可）
         TimerStateGlyph(paused: snap.timer.isPaused)
-        Text(snap.timer.isPaused ? "一時停止中" : "計測中")
+        Text("計測中")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
           .fixedSize(horizontal: true, vertical: false)
@@ -859,22 +859,13 @@ struct AccessoryRectangularView: View {
       }
       if snap.timer.isActive {
         HStack(spacing: 4) {
-          if snap.timer.isPaused {
-            PauseGlyph(color: .primary, barWidth: 3, barHeight: 10, gap: 2)
-          } else {
-            Image(systemName: "timer")
-              .font(.system(size: 10))
-          }
-          if snap.timer.isPaused {
-            Text(formatElapsed(snap.timer.accumulatedMsValue / 1000))
-              .font(.system(size: 11).monospacedDigit())
-          } else {
-            Text(
-              timerInterval: snap.timer.effectiveStartDate...snap.timer.effectiveStartDate.addingTimeInterval(12 * 3600),
-              countsDown: false
-            )
-            .font(.system(size: 11).monospacedDigit())
-          }
+          Image(systemName: "timer")
+            .font(.system(size: 10))
+          Text(
+            timerInterval: snap.timer.effectiveStartDate...snap.timer.effectiveStartDate.addingTimeInterval(12 * 3600),
+            countsDown: false
+          )
+          .font(.system(size: 11).monospacedDigit())
         }
       } else if let actual = snap.actualText(at: now) {
         Text("完了\(snap.doneCountValue)件・実績\(actual)")

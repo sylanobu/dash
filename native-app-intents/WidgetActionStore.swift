@@ -62,9 +62,15 @@ enum WidgetActionStore {
   }
 
   static func toggle(taskId: String, done: Bool) async {
-    await flushQueue()
-    await refreshFromServer()
     guard !taskId.isEmpty else { return }
+    // 即時描画: 先にローカル表示を変えて再描画し、送信は後ろで行う。
+    // ローカルにタスクが無いときだけサーバー取得してからもう一度試す
+    if await applyToggle(taskId: taskId, done: done) { return }
+    await refreshFromServer()
+    _ = await applyToggle(taskId: taskId, done: done)
+  }
+
+  private static func applyToggle(taskId: String, done: Bool) async -> Bool {
     var action: WidgetPendingAction?
     var remaining = 0
     lock.lock()
@@ -86,21 +92,18 @@ enum WidgetActionStore {
       action = a
     }
     lock.unlock()
-    guard let action else { return }
+    guard let action else { return false }
     reloadAll()
     updateBadge(remaining)
+    await flushQueue()
     await sendAction(action)
+    return true
   }
 
   static func startTimer(taskId: String?) async {
-    await flushQueue()
-    await refreshFromServer()
-    // 一時停止中は、同じタスク（または指定なし）なら再開として扱う
-    if let snap = DashSnapshot.load(), snap.timer.state == "paused" {
-      if taskId == nil || taskId?.isEmpty == true || taskId == snap.timer.taskId {
-        await resumeTimer()
-      }
-      return
+    // 即時描画: ローカル表示を先に変える。ローカルが使えないときだけ取得する
+    if DashSnapshot.load() == nil || DashSnapshot.load()?.isStale(on: Date()) == true {
+      await refreshFromServer()
     }
     var action: WidgetPendingAction?
     var startedSnap: DashSnapshot?
@@ -165,127 +168,19 @@ enum WidgetActionStore {
     _ = taskTitle
     _ = taskMaterialId
     _ = taskSubject
-    await sendAction(action)
-  }
-
-  /// 一時停止: 現在区間の記録を閉じ、経過を凍結する（セグメントモデル）
-  static func pauseTimer() async {
     await flushQueue()
-    await refreshFromServer()
-    var action: WidgetPendingAction?
-    var pausedSnap: DashSnapshot?
-    var recordId: String?
-    lock.lock()
-    if var snap = DashSnapshot.load(), snap.timer.state == "running" {
-      let now = nowMs()
-      let segmentStart = snap.timer.segmentStartMs
-      let accumulated = snap.timer.accumulatedMsValue + max(0, now - segmentStart)
-      recordId = snap.timer.recordId
-      snap.timer.state = "paused"
-      snap.timer.startEpochMs = segmentStart
-      snap.timer.segmentStartedAtEpochMs = segmentStart
-      snap.timer.accumulatedMs = accumulated
-      snap.timer.accumulatedSeconds = accumulated / 1000
-      snap.timer.pausedAtEpochMs = now
-      snap.updatedAtEpochMs = now
-      snap.save()
-      if let recordId {
-        let a = WidgetPendingAction(
-          actionId: UUID().uuidString,
-          kind: "timerPause",
-          taskId: snap.timer.taskId,
-          name: snap.timer.name ?? snap.timer.displayName,
-          materialId: snap.timer.materialId,
-          material: snap.timer.material,
-          subject: snap.timer.subject,
-          recordId: recordId,
-          stoppedAtEpochMs: now,
-          accumulatedMs: accumulated,
-          segmentStartedAtEpochMs: segmentStart,
-          pausedAtEpochMs: now,
-          createdAtEpochMs: now
-        )
-        appendAction(a)
-        action = a
-      }
-      pausedSnap = snap
-    }
-    lock.unlock()
-    guard let pausedSnap else { return }
-    reloadAll()
-    await onTimerPaused(pausedSnap)
-    guard let action else { return }
-    await sendAction(action)
-  }
-
-  /// 再開: 新しい記録区間を始める（区間合計を引き継ぐ）
-  static func resumeTimer() async {
-    await flushQueue()
-    await refreshFromServer()
-    var action: WidgetPendingAction?
-    var resumedSnap: DashSnapshot?
-    var name = ""
-    var materialId: String?
-    var subject: String?
-    lock.lock()
-    if var snap = DashSnapshot.load(), !snap.isStale(on: Date()),
-       snap.timer.state == "paused" {
-      let now = nowMs()
-      let tempId = "temp-w\(Int(now))"
-      let accumulated = snap.timer.accumulatedMsValue
-      name = snap.timer.name ?? snap.timer.displayName
-      materialId = snap.timer.materialId
-      subject = snap.timer.subject
-      snap.timer.state = "running"
-      snap.timer.name = name
-      snap.timer.startEpochMs = now
-      snap.timer.segmentStartedAtEpochMs = now
-      snap.timer.accumulatedMs = accumulated
-      snap.timer.accumulatedSeconds = accumulated / 1000
-      snap.timer.pausedAtEpochMs = nil
-      snap.timer.recordId = tempId
-      snap.updatedAtEpochMs = now
-      snap.save()
-      let a = WidgetPendingAction(
-        actionId: UUID().uuidString,
-        kind: "timerResume",
-        taskId: snap.timer.taskId,
-        name: name,
-        materialId: materialId,
-        material: snap.timer.material,
-        subject: subject,
-        tempId: tempId,
-        startedAtEpochMs: now,
-        accumulatedMs: accumulated,
-        segmentStartedAtEpochMs: now,
-        createdAtEpochMs: now
-      )
-      appendAction(a)
-      action = a
-      resumedSnap = snap
-    }
-    lock.unlock()
-    guard let action, let resumedSnap else { return }
-    reloadAll()
-    await onTimerResumed(resumedSnap)
-    _ = name
-    _ = materialId
-    _ = subject
-    // 409 のときは保留に残す（sendAction 側で判定）: 一時停止の停止送信が
-    // 未達で旧区間が開いたままの可能性があるため、順序を保って再送する
     await sendAction(action)
   }
 
   static func stopTimer() async {
-    await flushQueue()
-    await refreshFromServer()
+    // 即時描画: 先にローカル表示を終了へ変えて再描画し、送信は後ろで行う
     var action: WidgetPendingAction?
     var recordId: String?
     var wasPaused = false
     lock.lock()
     if var snap = DashSnapshot.load(), snap.timer.isActive {
       recordId = snap.timer.recordId
-      wasPaused = snap.timer.isPaused
+      wasPaused = snap.timer.legacyPaused == true
       let now = nowMs()
       let pausedAt = snap.timer.pausedAtEpochMs ?? now
       let accumulated = snap.timer.accumulatedMsValue
@@ -311,10 +206,10 @@ enum WidgetActionStore {
     lock.unlock()
     reloadAll()
     await onTimerStopped()
-    // 一時停止中の終了もサーバーへ送る（区間は閉じ済みだがタイマー状態を idle へ寄せる）
     guard let action else { return }
     _ = recordId
     _ = wasPaused
+    await flushQueue()
     await sendAction(action)
   }
 
@@ -384,15 +279,6 @@ enum WidgetActionStore {
   static func onTimerStarted(_ snap: DashSnapshot) async {
     await requestOrUpdateActivity(snap: snap, isPaused: false, replace: true)
     await postTimerStartBanner(snap: snap)
-  }
-
-  static func onTimerPaused(_ snap: DashSnapshot) async {
-    await requestOrUpdateActivity(snap: snap, isPaused: true, replace: false)
-  }
-
-  static func onTimerResumed(_ snap: DashSnapshot) async {
-    // 再開では開始バナーを出さない（新規セッション開始時のみ）
-    await requestOrUpdateActivity(snap: snap, isPaused: false, replace: false)
   }
 
   static func onTimerStopped() async {

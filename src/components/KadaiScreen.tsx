@@ -14,6 +14,7 @@ import {
   ApiError,
   DashData,
   DashTask,
+  FetchFailure,
   MonthResponse,
 } from '../lib/api';
 import {
@@ -21,9 +22,10 @@ import {
   fetchDataWithCache,
   fetchMonthWithCache,
   loadMonthCache,
+  useAutoRefetchWhenCached,
 } from '../lib/dataCache';
-import { offlineNoticeText } from '../lib/dataCachePlan';
-import { MutationOutcome, runMutation } from '../lib/offlineQueue';
+import { cacheNoticeText } from '../lib/dataCachePlan';
+import { MutationOutcome, queuedMessage, runMutation } from '../lib/offlineQueue';
 import { errorReason } from '../lib/errors';
 import { useAuth } from '../lib/AuthContext';
 import {
@@ -94,6 +96,9 @@ export default function KadaiScreen() {
   // Phase 47: キャッシュ表示中の取得時刻（案内用）。月と /api/data で別々に持つ
   const [monthCachedAt, setMonthCachedAt] = useState<number | null>(null);
   const [dataCachedAt, setDataCachedAt] = useState<number | null>(null);
+  // キャッシュに寄せた理由（通信断/サーバーエラー）。案内文の出し分け用
+  const [monthFailure, setMonthFailure] = useState<FetchFailure | null>(null);
+  const [dataFailure, setDataFailure] = useState<FetchFailure | null>(null);
   const monthInflightRef = useRef(
     new Map<string, Promise<CachedFetch<MonthResponse>>>()
   );
@@ -118,18 +123,21 @@ export default function KadaiScreen() {
   }, [data]);
 
   const loadData = useCallback(async (): Promise<boolean> => {
+    const fetchStartedAt = Date.now();
     try {
       const r = await fetchDataWithCache();
       if (r.fromCache) {
         // 表示中の楽観表示は古いキャッシュで巻き戻さない
         setData((prev) => prev ?? r.data);
         setDataCachedAt(r.cachedAt);
+        setDataFailure(r.failure);
         return false;
       }
       setData(r.data);
       // 計測中セッションは単一ストアへ同期する（画面ごとの古い複製を参照しない）
-      syncOpenRecord(r.data.openRecord);
+      syncOpenRecord(r.data.openRecord, fetchStartedAt);
       setDataCachedAt(null);
+      setDataFailure(null);
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) await signOut();
@@ -166,38 +174,94 @@ export default function KadaiScreen() {
     }, [loadData])
   );
 
+  // Phase 52: 月表示の取得。以前は cache を依存に入れていたため、
+  // AsyncStorage キャッシュを state へ入れた瞬間に effect が再実行され、
+  // cleanup で alive=false になって進行中の取得結果が捨てられていた
+  // （取得が成功してもキャッシュ表示のままになる再発経路）。
+  // 月が変わったときだけ走らせ、結果の反映は表示中の月かどうかで判定する。
+  const ymRef = useRef(ym);
   useEffect(() => {
-    let alive = true;
-    if (!cache[ym]) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setLoading(true);
-      setMonthErr('');
-      (async () => {
-        // Phase 47: まずキャッシュを出してから取り直す（オフライン起動対策）
-        const c = await loadMonthCache(ym);
-        if (alive && c) {
-          setCache((prev) => (prev[ym] ? prev : { ...prev, [ym]: c.payload }));
-          setMonthCachedAt(c.savedAt);
+    ymRef.current = ym;
+  }, [ym]);
+  const cacheRef = useRef(cache);
+  useEffect(() => {
+    cacheRef.current = cache;
+  }, [cache]);
+
+  // Phase 52: 隣接月の先読み。表示中の月の取得が終わってから、裏で1月ずつ
+  // 順番に取る（最初から並列に取ると表示中の月が遅くなるため）
+  const prefetchedRef = useRef(new Set<string>());
+  const prefetchNeighbors = useCallback(
+    (target: string) => {
+      const shiftYm = (s: string, n: number): string => {
+        const y = Number(s.slice(0, 4));
+        const m = Number(s.slice(5, 7)) + n;
+        const yy = y + Math.floor((m - 1) / 12);
+        const mm = (((m - 1) % 12) + 12) % 12 + 1;
+        return `${yy}-${pad(mm)}`;
+      };
+      const neighbors = [shiftYm(target, 1), shiftYm(target, -1)].filter(
+        (n) => !prefetchedRef.current.has(n) && !cacheRef.current[n]
+      );
+      if (!neighbors.length) return;
+      neighbors.forEach((n) => prefetchedRef.current.add(n));
+      setTimeout(() => {
+        void (async () => {
+          for (const n of neighbors) {
+            try {
+              const r = await fetchMonthOnce(n);
+              setCache((prev) =>
+                prev[n] ? prev : { ...prev, [n]: r.data }
+              );
+            } catch {
+              /* 先読みの失敗は表示に影響させない */
+            }
+          }
+        })();
+      }, 800);
+    },
+    [fetchMonthOnce]
+  );
+  useEffect(() => {
+    let cancelled = false;
+    const target = ym;
+    (async () => {
+      if (!cacheRef.current[target]) {
+        setLoading(true);
+        setMonthErr('');
+        // Phase 47: まずキャッシュを出してから取り直す（オフライン起動対策）。
+        // 案内バナーは取得が実際に失敗したときだけ出す（取得中の誤表示防止）
+        const c = await loadMonthCache(target);
+        if (!cancelled && c) {
+          setCache((prev) =>
+            prev[target] ? prev : { ...prev, [target]: c.payload }
+          );
         }
-        try {
-          const r = await fetchMonthOnce(ym);
-          if (!alive) return;
-          setCache((prev) => ({ ...prev, [ym]: r.data }));
-          setMonthCachedAt(r.fromCache ? r.cachedAt : null);
-          if (!r.fromCache) setMonthErr('');
-        } catch (e) {
-          if (!alive) return;
-          if (e instanceof ApiError && e.status === 401) void signOut();
-          else if (!c) setMonthErr('タスクを読み込めませんでした');
-        } finally {
-          if (alive) setLoading(false);
+      }
+      try {
+        const r = await fetchMonthOnce(target);
+        setCache((prev) => ({ ...prev, [target]: r.data }));
+        if (cancelled || ymRef.current !== target) return;
+        setMonthCachedAt(r.fromCache ? r.cachedAt : null);
+        setMonthFailure(r.fromCache ? r.failure : null);
+        if (!r.fromCache) {
+          setMonthErr('');
+          prefetchNeighbors(target);
         }
-      })();
-    }
+      } catch (e) {
+        if (cancelled || ymRef.current !== target) return;
+        if (e instanceof ApiError && e.status === 401) void signOut();
+        else if (!cacheRef.current[target]) {
+          setMonthErr('タスクを読み込めませんでした');
+        }
+      } finally {
+        if (!cancelled && ymRef.current === target) setLoading(false);
+      }
+    })();
     return () => {
-      alive = false;
+      cancelled = true;
     };
-  }, [ym, cache, fetchMonthOnce, signOut]);
+  }, [ym, fetchMonthOnce, signOut, prefetchNeighbors]);
 
   const reloadMonth = useCallback(async (): Promise<boolean> => {
     const [monthResult, dataOk] = await Promise.all([
@@ -205,6 +269,7 @@ export default function KadaiScreen() {
         .then((r) => {
           setCache((c) => ({ ...c, [ym]: r.data }));
           setMonthCachedAt(r.fromCache ? r.cachedAt : null);
+          setMonthFailure(r.fromCache ? r.failure : null);
           if (!r.fromCache) setMonthErr('');
           return !r.fromCache;
         })
@@ -217,6 +282,20 @@ export default function KadaiScreen() {
     ]);
     return monthResult && dataOk;
   }, [ym, fetchMonthOnce, loadData, signOut]);
+
+  // キャッシュ表示中は手動再読み込みなしで自動再取得する
+  // （間隔を空けたリトライ＋フォアグラウンド復帰時の即時再取得）
+  useAutoRefetchWhenCached(
+    monthCachedAt != null || dataCachedAt != null,
+    reloadMonth
+  );
+
+  // タブに戻ってきたとき、キャッシュ表示中なら月データも即座に取り直す
+  useFocusEffect(
+    useCallback(() => {
+      if (monthCachedAt != null || dataCachedAt != null) void reloadMonth();
+    }, [monthCachedAt, dataCachedAt, reloadMonth])
+  );
 
   // Phase 42: 引っ張り再同期／すべて再同期では月キャッシュを全て捨て、
   // 表示中の月を取り直す（他月は次に表示したときに取り直される）。
@@ -234,13 +313,15 @@ export default function KadaiScreen() {
         const jobs: Promise<boolean>[] = [];
         if (payload.data) {
           setData(payload.data);
-          syncOpenRecord(payload.data.openRecord);
+          syncOpenRecord(payload.data.openRecord, payload.fetchedAtMs);
           setDataCachedAt(null);
+          setDataFailure(null);
         } else {
           jobs.push(loadData());
         }
         if (nextCache[ym]) {
           setMonthCachedAt(null);
+          setMonthFailure(null);
         } else {
           setLoading(true);
           jobs.push(
@@ -248,6 +329,7 @@ export default function KadaiScreen() {
               .then((r) => {
                 setCache((c) => ({ ...c, [ym]: r.data }));
                 setMonthCachedAt(r.fromCache ? r.cachedAt : null);
+                setMonthFailure(r.fromCache ? r.failure : null);
                 if (!r.fromCache) setMonthErr('');
                 // Phase 47: キャッシュ表示は再同期の失敗として扱う
                 // （表示は保ちつつ失敗トーストを出す）
@@ -317,7 +399,7 @@ export default function KadaiScreen() {
           next ? 'タスク完了' : 'タスクを未完了に戻す'
         );
         if (r.status === 'queued') {
-          flash('オフラインのため、接続が戻ったら送信します');
+          flash(queuedMessage(r.queuedReason));
           return;
         }
         if (next) {
@@ -342,9 +424,7 @@ export default function KadaiScreen() {
   );
 
   /**
-   * タイマー開始（Phase 46: timerOps 経由）。
-   * 一時停止中の同じタスクなら再開として扱い、別タスクなら
-   * 「一時停止中です」で止める。開始できたらホームへ移動して
+   * タイマー開始（timerOps 経由）。開始できたらホームへ移動して
    * 実行中タイマーを見せる。
    */
   const start = useCallback(
@@ -364,7 +444,7 @@ export default function KadaiScreen() {
       // Phase 9: 別タブから開始したらホームへ移動して実行中タイマーを見せる
       router.navigate('/');
       if (r.status === 'queued') {
-        flash('オフラインのため、接続が戻ったら送信します');
+        flash(queuedMessage(r.queuedReason));
         return;
       }
       flash('タイマーを開始しました');
@@ -450,7 +530,7 @@ export default function KadaiScreen() {
           const r = await call();
           if (r.status === 'queued') {
             // Phase 44: 未送信。一時タスクは残し、送信後の再同期で実タスクに替わる
-            flash('オフラインのため、接続が戻ったら送信します');
+            flash(queuedMessage(r.queuedReason));
             return;
           }
           reloadMonth();
@@ -515,7 +595,7 @@ export default function KadaiScreen() {
             'タスクの日付変更'
           );
           if (r.status === 'queued') {
-            flash('オフラインのため、接続が戻ったら送信します');
+            flash(queuedMessage(r.queuedReason));
             return;
           }
           reloadMonth();
@@ -542,7 +622,7 @@ export default function KadaiScreen() {
             'タスクの削除'
           );
           if (r.status === 'queued') {
-            flash('オフラインのため、接続が戻ったら送信します');
+            flash(queuedMessage(r.queuedReason));
             return;
           }
           reloadMonth();
@@ -664,7 +744,11 @@ export default function KadaiScreen() {
         {(monthCachedAt ?? dataCachedAt) != null && (
           <View style={styles.offlineNotice}>
             <Text style={styles.offlineNoticeText}>
-              {offlineNoticeText((monthCachedAt ?? dataCachedAt) as number, today)}
+              {cacheNoticeText(
+                (monthCachedAt ?? dataCachedAt) as number,
+                today,
+                monthCachedAt != null ? monthFailure : dataFailure
+              )}
             </Text>
             <Pressable onPress={() => void requestResync('all')} hitSlop={8}>
               <Text style={styles.offlineRetry}>再読み込み</Text>
@@ -880,7 +964,7 @@ function KadaiAddPopup({
       setDate('');
       onDone(
         r.status === 'queued'
-          ? 'オフラインのため、接続が戻ったら送信します'
+          ? queuedMessage(r.queuedReason)
           : '課題を追加しました'
       );
     } catch {
@@ -984,7 +1068,7 @@ function FreeAddPopup({
       setEst('');
       onDone(
         r.status === 'queued'
-          ? 'オフラインのため、接続が戻ったら送信します'
+          ? queuedMessage(r.queuedReason)
           : 'フリータスクを追加しました'
       );
     } catch {

@@ -41,8 +41,8 @@ export default function FocusScreen({
   onToggle,
   onStart,
   onStartTask,
-  onPause,
-  onResume,
+  
+  
   onStop,
   onEditTask,
 }: {
@@ -59,8 +59,6 @@ export default function FocusScreen({
     taskId?: string
   ) => void;
   onStartTask: (t: DashTask) => void;
-  onPause: () => void;
-  onResume: () => void;
   onStop: () => void;
   onEditTask: (t: DashTask) => void;
 }) {
@@ -146,11 +144,7 @@ export default function FocusScreen({
             <View style={styles.liveBox}>
               <View style={styles.labelRow}>
                 {session.state === 'running' ? <LiveDot size={8} /> : null}
-                <Text style={styles.focusLabel}>
-                  {session.state === 'running'
-                    ? 'いまやってること'
-                    : '一時停止中'}
-                </Text>
+                <Text style={styles.focusLabel}>いまやってること</Text>
               </View>
               <Text style={[styles.focusTask, wide && { fontSize: 26 }]}>
                 {session.material && !session.name.startsWith(session.material)
@@ -159,24 +153,9 @@ export default function FocusScreen({
               </Text>
               <SessionElapsed session={session} fontSize={elapsedSize} />
               <Text style={styles.startAt}>
-                {session.state === 'running'
-                  ? `${fmtTime(isoJstFromEpochMs(session.segmentStartedAtMs))} 開始`
-                  : '再開できます'}
+                {`${fmtTime(isoJstFromEpochMs(session.segmentStartedAtMs))} 開始`}
               </Text>
               <View style={styles.focusBtnRow}>
-                {session.state === 'running' ? (
-                  <ScaleBtn onPress={onPause} style={{ flex: 1 }}>
-                    <View style={styles.pauseBtn}>
-                      <Text style={styles.pauseBtnText}>一時停止</Text>
-                    </View>
-                  </ScaleBtn>
-                ) : (
-                  <ScaleBtn onPress={onResume} style={{ flex: 1 }}>
-                    <View style={styles.resumeBtn}>
-                      <Text style={styles.resumeBtnText}>再開する</Text>
-                    </View>
-                  </ScaleBtn>
-                )}
                 <ScaleBtn onPress={onStop} style={{ flex: 1 }}>
                   <View style={styles.stopBtn}>
                     <Text style={styles.stopBtnText}>終了する</Text>

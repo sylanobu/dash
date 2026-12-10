@@ -1,6 +1,7 @@
 import 'react-native-gesture-handler';
 import React, { useEffect } from 'react';
-import { ActivityIndicator, AppState, View } from 'react-native';
+import { ActivityIndicator, AppState, Platform, View } from 'react-native';
+import * as Updates from 'expo-updates';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -22,8 +23,12 @@ import {
   prepareAutoRetry,
 } from '../lib/offlineQueue';
 import { loadCalendarVisibility, loadPrefs } from '../lib/prefs';
+import { fetchStatsWithCache } from '../lib/dataCache';
 import { flushOfflineQueue, requestResync } from '../lib/resync';
 import { C } from '../lib/theme';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { resumeLegacyPausedIfNeeded } from '../lib/timerOps';
 import { loadTimerSession } from '../lib/timerStore';
 import {
   consumeOpenAddTaskRequest,
@@ -49,11 +54,16 @@ function Gate() {
   useEffect(() => {
     if (!token) return;
     void (async () => {
+      try {
       await loadQueue();
-      // Phase 46: 永続化したタイマーセッション（一時停止含む）を復元し、
-      // 未送信のタイマー開始が残っていれば計測中表示へ寄せる
+      // 永続化したタイマーセッションを復元し、未送信のタイマー開始が
+      // 残っていれば計測中表示へ寄せる（一時停止は廃止済みで、
+      // 過去の一時停止セッションは loadTimerSession が再開へ変換する）
       await loadTimerSession(pendingOpenRecord());
+      await resumeLegacyPausedIfNeeded();
       await flushOfflineQueue();
+      // Phase 52: 統計を先読みしてキャッシュを温める（統計タブの初回表示を即時に）
+      void fetchStatsWithCache().catch(() => {});
       await ensureMorningNotifyPermissionOnce();
       await refreshMorningNotification();
       // Phase 46: 締切リマインダー（前日7:00）を張り直す
@@ -72,6 +82,9 @@ function Gate() {
           pathname: '/(tabs)/kadai',
           params: { add: '1' },
         });
+      }
+      } catch {
+        /* 起動時処理の失敗でアプリを止めない */
       }
     })();
     // 受信側: フォアグラウンド復帰時は手動再読み込みなしで最新化する。
@@ -141,27 +154,89 @@ function Gate() {
 }
 
 export default function RootLayout() {
+  // Phase 52: OTA 更新をその場で適用する。既定ではダウンロード済み更新が
+  // 次回起動まで適用されず、「再起動したのに直っていない」状態になっていた。
+  // 起動時とフォアグラウンド復帰時に確認し、新しければ取得して即再読み込みする。
   useEffect(() => {
-    // Phase 44: 朝の通知のハンドラを早めに付ける
-    installNotificationHandler();
-    // Phase 45: タイマー変化へのウィジェット追従を開始する
-    initWidgetSync();
+    if (Platform.OS === 'web' || !Updates.isEnabled) return;
+    let cancelled = false;
+    let checking = false;
+    const check = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const r = await Updates.checkForUpdateAsync();
+        if (!r.isAvailable || cancelled) return;
+        const f = await Updates.fetchUpdateAsync();
+        if (!f.isNew || cancelled) return;
+        // 再読み込みループ防止: 同じ更新で短時間に再読み込みを繰り返さない。
+        // 取得した更新は次回起動でも適用されるため、ここで見送っても届く。
+        const updateId = f.manifest?.id ?? 'unknown';
+        const KEY = 'ota_reload_attempt_v1';
+        try {
+          const raw = await AsyncStorage.getItem(KEY);
+          const prev = raw ? (JSON.parse(raw) as { id: string; at: number }) : null;
+          if (prev && prev.id === updateId && Date.now() - prev.at < 10 * 60 * 1000) {
+            return;
+          }
+          await AsyncStorage.setItem(KEY, JSON.stringify({ id: updateId, at: Date.now() }));
+        } catch {
+          /* 記録できなければ通常どおり再読み込みする */
+        }
+        if (!cancelled) await Updates.reloadAsync();
+      } catch {
+        /* 取得できなければ次回起動・復帰で再試行する */
+      } finally {
+        checking = false;
+      }
+    };
+    // 起動直後の描画を優先し、少し置いてから確認する
+    const timer = setTimeout(() => void check(), 1500);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') void check();
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      sub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      // Phase 44: 朝の通知のハンドラを早めに付ける
+      installNotificationHandler();
+    } catch {
+      /* 通知ハンドラの失敗で起動を止めない */
+    }
+    try {
+      // Phase 45: タイマー変化へのウィジェット追従を開始する
+      initWidgetSync();
+    } catch {
+      /* ウィジェット同期の失敗で起動を止めない */
+    }
     void (async () => {
-      // ハプティクス/サウンド設定の読み込み（既定 ON、読めたら反映）
-      await loadPrefs();
-      await loadCalendarVisibility();
-      // Phase 11: 前回のカレンダーキャッシュを復元し、開いてすぐ描けるようにする
-      await hydrateCalCache();
-      // Phase 44: カレンダーの取得元（Worker / EventKit）を解決する。
-      // キャッシュの取得元と食い違えば破棄して取り直す
-      await initCalendarSource();
+      try {
+        // ハプティクス/サウンド設定の読み込み（既定 ON、読めたら反映）
+        await loadPrefs();
+        await loadCalendarVisibility();
+        // Phase 11: 前回のカレンダーキャッシュを復元し、開いてすぐ描けるようにする
+        await hydrateCalCache();
+        // Phase 44: カレンダーの取得元（Worker / EventKit）を解決する。
+        // キャッシュの取得元と食い違えば破棄して取り直す
+        await initCalendarSource();
+      } catch {
+        /* 起動時処理の失敗でアプリを止めない */
+      }
     })();
   }, []);
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <AuthProvider>
-          <Gate />
+          <ErrorBoundary label="root">
+            <Gate />
+          </ErrorBoundary>
         </AuthProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

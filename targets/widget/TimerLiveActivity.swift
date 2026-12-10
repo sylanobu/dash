@@ -39,7 +39,7 @@ struct TimerLiveActivityWidget: Widget {
         DynamicIslandExpandedRegion(.trailing) {
           ElapsedText(state: context.state)
             .font(.system(size: 15, weight: .semibold).monospacedDigit())
-            .foregroundStyle(context.state.isPaused ? Color.gray : Color.white)
+            .foregroundStyle(Color.white)
         }
         DynamicIslandExpandedRegion(.bottom) {
           TimerExpandedBottomView(state: context.state)
@@ -49,11 +49,11 @@ struct TimerLiveActivityWidget: Widget {
       } compactTrailing: {
         ElapsedText(state: context.state)
           .font(.system(size: 13).monospacedDigit())
-          .foregroundStyle(context.state.isPaused ? Color.gray : Color.white)
+          .foregroundStyle(Color.white)
       } minimal: {
         MinimalElapsedText(state: context.state)
           .font(.system(size: 11).monospacedDigit())
-          .foregroundStyle(context.state.isPaused ? Color.gray : Color.white)
+          .foregroundStyle(Color.white)
       }
       .widgetURL(URL(string: "musedash://"))
       .keylineTint(DashColor.blue)
@@ -85,7 +85,7 @@ struct TimerLockScreenView: View {
       HStack(alignment: .center, spacing: 8) {
         ElapsedText(state: state)
           .font(.system(size: 34, weight: .semibold).monospacedDigit())
-          .foregroundStyle(state.isPaused ? DashColor.faint : DashColor.ink)
+          .foregroundStyle(DashColor.ink)
         Spacer(minLength: 0)
         ActivityButtons(state: state, size: 40)
       }
@@ -102,40 +102,25 @@ struct TimerExpandedBottomView: View {
     HStack(alignment: .center, spacing: 8) {
       ElapsedText(state: state)
         .font(.system(size: 28, weight: .semibold).monospacedDigit())
-        .foregroundStyle(state.isPaused ? Color.gray : Color.white)
+        .foregroundStyle(Color.white)
       Spacer(minLength: 0)
       ActivityButtons(state: state, size: 36, onDark: true)
     }
   }
 }
 
-/// Live Activity の操作ボタン（❚❚■ / 一時停止中は▶■。完了ボタンは置かない）
+/// Live Activity の操作ボタン（■のみ。完了ボタンは置かない）
 struct ActivityButtons: View {
   var state: TimerActivityAttributes.ContentState
   var size: CGFloat = 40
   var onDark: Bool = false
 
   var body: some View {
-    HStack(spacing: 4) {
-      if state.isPaused {
-        Button(intent: ResumeTimerIntent()) {
-          MarkButton(mark: .play, size: size, onDark: onDark)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("タイマーを再開する")
-      } else {
-        Button(intent: PauseTimerIntent()) {
-          MarkButton(mark: .pause, size: size, onDark: onDark)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("タイマーを一時停止する")
-      }
-      Button(intent: StopTimerIntent()) {
-        MarkButton(mark: .stop, size: size, onDark: onDark)
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("タイマーを終了する")
+    Button(intent: StopTimerIntent()) {
+      MarkButton(mark: .stop, size: size, onDark: onDark)
     }
+    .buttonStyle(.plain)
+    .accessibilityLabel("タイマーを終了する")
   }
 }
 
@@ -143,14 +128,10 @@ struct ElapsedText: View {
   var state: TimerActivityAttributes.ContentState
 
   var body: some View {
-    if state.isPaused {
-      Text(formatElapsed(state.accumulatedSeconds))
-    } else {
-      Text(
-        timerInterval: state.effectiveStart...state.effectiveStart.addingTimeInterval(12 * 3600),
-        countsDown: false
-      )
-    }
+    Text(
+      timerInterval: state.effectiveStart...state.effectiveStart.addingTimeInterval(12 * 3600),
+      countsDown: false
+    )
   }
 }
 
@@ -159,19 +140,15 @@ struct MinimalElapsedText: View {
   var state: TimerActivityAttributes.ContentState
 
   var body: some View {
-    if state.isPaused {
-      Text(formatElapsedCompact(state.accumulatedSeconds))
+    // 経過が1時間を超えたら H:MM になるよう、開始からの実経過で切り替える
+    let elapsed = Date().timeIntervalSince(state.effectiveStart)
+    if elapsed >= 3600 {
+      Text(formatElapsedCompact(elapsed))
     } else {
-      // 経過が1時間を超えたら H:MM になるよう、開始からの実経過で切り替える
-      let elapsed = Date().timeIntervalSince(state.effectiveStart)
-      if elapsed >= 3600 {
-        Text(formatElapsedCompact(elapsed))
-      } else {
-        Text(
-          timerInterval: state.effectiveStart...state.effectiveStart.addingTimeInterval(3600),
-          countsDown: false
-        )
-      }
+      Text(
+        timerInterval: state.effectiveStart...state.effectiveStart.addingTimeInterval(3600),
+        countsDown: false
+      )
     }
   }
 }

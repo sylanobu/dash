@@ -24,7 +24,11 @@ export async function loadToken(): Promise<string | null> {
       return null;
     }
   }
-  return SecureStore.getItemAsync(KEY);
+  try {
+    return await SecureStore.getItemAsync(KEY);
+  } catch {
+    return null;
+  }
 }
 
 export async function clearToken(): Promise<void> {

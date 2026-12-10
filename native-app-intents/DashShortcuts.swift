@@ -86,24 +86,6 @@ struct DashAppShortcuts: AppShortcutsProvider {
       systemImageName: "timer"
     )
     AppShortcut(
-      intent: PauseTimerIntent(),
-      phrases: [
-        "\(.applicationName)でタイマーを一時停止",
-        "\(.applicationName)のタイマーを一時停止",
-      ],
-      shortTitle: "タイマーを一時停止",
-      systemImageName: "pause.circle"
-    )
-    AppShortcut(
-      intent: ResumeTimerIntent(),
-      phrases: [
-        "\(.applicationName)でタイマーを再開",
-        "\(.applicationName)のタイマーを再開",
-      ],
-      shortTitle: "タイマーを再開",
-      systemImageName: "play.circle"
-    )
-    AppShortcut(
       intent: StopTimerIntent(),
       phrases: [
         "\(.applicationName)でタイマーを終了",

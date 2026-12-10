@@ -12,7 +12,7 @@ import {
   fetchStats,
 } from './api';
 import { resyncCalendar } from './calStore';
-import { saveDataCache, saveMonthCache } from './dataCache';
+import { saveDataCache, saveMonthCache, saveStatsCache } from './dataCache';
 import { addDays, mondayOf, todayJst } from './date';
 import { refreshDeadlineNotifications } from './deadlineNotify';
 import { refreshMorningNotification } from './morningNotify';
@@ -42,6 +42,8 @@ export interface ResyncPayload {
   /** 中央取得した当月（all のとき） */
   ym?: string;
   data?: DashData;
+  /** data の取得を開始した時刻（古い取得でローカル開始を消さないため） */
+  fetchedAtMs?: number;
   month?: MonthResponse;
   stats?: StatsResponse;
   recordSheet?: RecordSheetResponse;
@@ -98,6 +100,7 @@ async function resyncEverything(): Promise<void> {
   await flushQueue().catch(() => {});
 
   // 一部が失敗しても、取れたものは画面へ反映してから失敗を返す。
+  const fetchedAtMs = Date.now();
   const [calendar, data, month, stats, recordSheet, monthlySheet] =
     await Promise.allSettled([
       resyncCalendar(),
@@ -108,10 +111,10 @@ async function resyncEverything(): Promise<void> {
       fetchMonthlySheet(ym),
     ]);
 
-  const payload: ResyncPayload = { all: true, monday, ym };
+  const payload: ResyncPayload = { all: true, monday, ym, fetchedAtMs };
   if (data.status === 'fulfilled') {
     payload.data = data.value;
-    syncOpenRecord(data.value.openRecord);
+    syncOpenRecord(data.value.openRecord, fetchedAtMs);
     // Phase 47: 取得成功分は読み取りキャッシュへ保存する
     void saveDataCache(data.value);
   }
@@ -119,7 +122,10 @@ async function resyncEverything(): Promise<void> {
     payload.month = month.value;
     void saveMonthCache(ym, month.value);
   }
-  if (stats.status === 'fulfilled') payload.stats = stats.value;
+  if (stats.status === 'fulfilled') {
+    payload.stats = stats.value;
+    void saveStatsCache(stats.value);
+  }
   if (recordSheet.status === 'fulfilled') {
     payload.recordSheet = recordSheet.value;
   }

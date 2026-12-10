@@ -36,14 +36,12 @@ import {
 } from '../lib/morningNotify';
 import {
   BadgePermissionState,
-  WidgetServerStatus,
   ensureBadgePermission,
   fetchWidgetServerStatus,
   getBadgePermissionState,
   openWidgetPairing,
   resetWidgetDevices,
   syncWidgetNow,
-  widgetDiag,
 } from '../lib/widgetSync';
 import {
   discardItem,
@@ -147,17 +145,11 @@ export default function SettingsScreen() {
   const badgeOn = usePref('badge');
   // Phase 48 修正: 生活予定（計画）を予定ウィジェットに出すか
   const widgetLifeOn = usePref('widgetLifeEvents');
-  // ウィジェット診断（App Group の解決結果とスナップショットの読み戻し）
-  const [diag, setDiag] = useState(() => widgetDiag());
-  // サーバー取得方式: サーバー側の連携状態（最終取得・ペアリング）
-  const [serverStatus, setServerStatus] = useState<WidgetServerStatus | null>(
-    null
-  );
-  const [serverStatusAtMs, setServerStatusAtMs] = useState(0);
+  // ウィジェット連携の受付状態（操作ボタンの表示用）
+  const [pairingOpen, setPairingOpen] = useState(false);
   const refreshServerStatus = () => {
     void fetchWidgetServerStatus().then((s) => {
-      setServerStatus(s);
-      setServerStatusAtMs(Date.now());
+      setPairingOpen((s?.pairUntil ?? 0) > Date.now());
     });
   };
   useEffect(() => {
@@ -619,67 +611,17 @@ export default function SettingsScreen() {
           <Text style={styles.note}>
             オンにすると、計画カレンダーの生活予定（学校・部活・睡眠など）も予定ウィジェットに出ます。オフのときは生活予定を除いた予定だけを表示します。
           </Text>
-          <Text style={[styles.note, { marginTop: 10 }]}>
-            診断: グループ …{diag.groupId.slice(-12)}
-            {'\n'}候補 {diag.candidates.map((id) => `…${id.slice(-12)}`).join(' / ')}
-            {'\n'}書き込み{' '}
-            {diag.write.atMs
-              ? `${new Date(diag.write.atMs).toLocaleTimeString('ja-JP', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })} 読み戻し${diag.write.readBackOk ? 'OK' : 'NG'}`
-              : 'なし'}
-            {'\n'}スナップショット日付 {diag.snapshotDate ?? 'なし'}
-            {'\n'}リロード経路 {diag.write.reloadPresent ? 'あり' : 'なし'}
-            （ネイティブ{diag.nativeModulePresent ? 'あり' : 'なし'} / ExtensionStorage
-            {diag.extensionStoragePresent ? 'あり' : 'なし'}）
-            {diag.candidateStates.length > 0
-              ? `\n候補別 ${diag.candidateStates
-                  .map(
-                    (s) =>
-                      `…${s.id.slice(-12)}: スナップ${s.hasSnapshot ? '有' : '無'}・診断${s.hasWidgetDiag ? '有' : '無'}`
-                  )
-                  .join(' / ')}`
-              : ''}
-            {'\n'}ウィジェット側{' '}
-            {diag.widgetSide
-              ? `読込 ${diag.widgetSide.loadResult ?? '?'} / 日付 ${diag.widgetSide.snapshotDate ?? '?'} / 読めた入れ物 …${(diag.widgetSide.foundInID || diag.widgetSide.resolvedID || '').slice(-12)}${diag.widgetSide.candidates ? ` / 候補 ${diag.widgetSide.candidates.map((id) => `…${id.slice(-12)}`).join(' / ')}` : ''}`
-              : '診断なし（入れ物不一致か旧ビルド）'}
-          </Text>
-          <Text style={[styles.note, { marginTop: 10 }]}>
-            サーバー取得: {serverStatus
-              ? serverStatus.widgetConfigured
-                ? `連携デバイス ${serverStatus.devices.length}件` +
-                  (serverStatus.devices.length
-                    ? ` / 最終取得 ${new Date(Math.max(...serverStatus.devices.map((d) => d.lastSeenAt))).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}`
-                    : '（未連携。下の許可ボタンで受付を開いてください）') +
-                  (serverStatus.pairUntil > serverStatusAtMs
-                    ? ` / ペアリング受付中（あと${Math.max(1, Math.ceil((serverStatus.pairUntil - serverStatusAtMs) / 60000))}分）`
-                    : '') +
-                  (serverStatus.settingsUpdatedAt
-                    ? `\n試験リスト同期 ${new Date(serverStatus.settingsUpdatedAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}`
-                    : '')
-                : 'サーバー未設定'
-              : '確認中…'}
-          </Text>
-          <Pressable
-            onPress={() => {
-              void syncWidgetNow().then(() => {
-                setDiag(widgetDiag());
-                refreshServerStatus();
-              });
-            }}
-            style={{ marginTop: 8 }}
-          >
-            <Text style={styles.note}>ウィジェットへ今すぐ書き込む</Text>
-          </Pressable>
           <Pressable
             onPress={() => {
               void openWidgetPairing().then(refreshServerStatus);
             }}
             style={{ marginTop: 8 }}
           >
-            <Text style={styles.note}>ウィジェット連携を許可（10分）</Text>
+            <Text style={styles.note}>
+              {pairingOpen
+                ? 'ウィジェット連携を受付中…'
+                : 'ウィジェット連携を許可（10分）'}
+            </Text>
           </Pressable>
           <Pressable
             onPress={() => {

@@ -61,32 +61,6 @@ struct StartTimerIntent: LiveActivityIntent {
 }
 
 @available(iOS 17.0, *)
-struct PauseTimerIntent: LiveActivityIntent {
-  static var title: LocalizedStringResource = "タイマーを一時停止する"
-  static var description = IntentDescription("学習タイマーを一時停止します（記録区間を閉じます）")
-
-  init() {}
-
-  func perform() async throws -> some IntentResult {
-    await WidgetActionStore.pauseTimer()
-    return .result()
-  }
-}
-
-@available(iOS 17.0, *)
-struct ResumeTimerIntent: LiveActivityIntent {
-  static var title: LocalizedStringResource = "タイマーを再開する"
-  static var description = IntentDescription("一時停止中の学習タイマーを再開します")
-
-  init() {}
-
-  func perform() async throws -> some IntentResult {
-    await WidgetActionStore.resumeTimer()
-    return .result()
-  }
-}
-
-@available(iOS 17.0, *)
 struct StopTimerIntent: LiveActivityIntent {
   static var title: LocalizedStringResource = "タイマーを終了する"
   static var description = IntentDescription("学習タイマーを終了します")

@@ -337,7 +337,7 @@ struct ElapsedLiveText: View {
   }
 }
 
-/// タスク行のタイマー操作（開始▶／計測中は❚❚／一時停止中は▶再開）
+/// タスク行のタイマー操作（開始▶／計測中の行は■で終了）
 struct TaskTimerControl: View {
   var snap: DashSnapshot
   var task: DashSnapshot.Task
@@ -346,28 +346,15 @@ struct TaskTimerControl: View {
   var hitWidth: CGFloat = 44
 
   var body: some View {
-    if snap.timer.state == "running" {
-      if let taskId = snap.timer.taskId, taskId == task.id {
-        Button(intent: PauseTimerIntent()) {
-          MarkButton(mark: .pause, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("タイマーを一時停止する")
-      } else {
-        // 計測中でも他の行には▶を出す（開始の可否は Intent 側で裁く）
-        startButton
+    if snap.timer.state == "running",
+       let taskId = snap.timer.taskId, taskId == task.id {
+      Button(intent: StopTimerIntent()) {
+        MarkButton(mark: .stop, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
       }
-    } else if snap.timer.isPaused {
-      if let taskId = snap.timer.taskId, taskId == task.id {
-        Button(intent: ResumeTimerIntent()) {
-          MarkButton(mark: .play, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("タイマーを再開する")
-      } else {
-        startButton
-      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("タイマーを終了する")
     } else {
+      // 計測中でも他の行には▶を出す（開始の可否は Intent 側で裁く）
       startButton
     }
   }
@@ -382,7 +369,7 @@ struct TaskTimerControl: View {
   }
 }
 
-/// 計測中の操作（❚❚■、一時停止中は▶■）。■は記録終了のみで完了にしない
+/// 計測中の操作（■のみ）。■は記録終了のみで完了にしない
 struct TimerControlPair: View {
   var timer: DashSnapshot.Timer
   var size: CGFloat = 32
@@ -390,26 +377,11 @@ struct TimerControlPair: View {
   var hitWidth: CGFloat = 44
 
   var body: some View {
-    HStack(spacing: 4) {
-      if timer.isPaused {
-        Button(intent: ResumeTimerIntent()) {
-          MarkButton(mark: .play, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("タイマーを再開する")
-      } else {
-        Button(intent: PauseTimerIntent()) {
-          MarkButton(mark: .pause, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("タイマーを一時停止する")
-      }
-      Button(intent: StopTimerIntent()) {
-        MarkButton(mark: .stop, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("タイマーを終了する")
+    Button(intent: StopTimerIntent()) {
+      MarkButton(mark: .stop, size: size, hitHeight: hitHeight, hitWidth: hitWidth)
     }
+    .buttonStyle(.plain)
+    .accessibilityLabel("タイマーを終了する")
   }
 }
 

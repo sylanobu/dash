@@ -304,7 +304,7 @@ struct CountdownMediumView: View {
     HStack(alignment: .center, spacing: 4) {
       if snap.timer.isActive {
         TimerStateGlyph(paused: snap.timer.isPaused)
-        Text(snap.timer.isPaused ? "一時停止中" : "計測中")
+        Text("計測中")
           .font(.system(size: 13, weight: .semibold))
           .foregroundStyle(DashColor.ink)
           .fixedSize(horizontal: true, vertical: false)

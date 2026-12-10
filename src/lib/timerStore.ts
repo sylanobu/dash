@@ -27,6 +27,8 @@ export type { TimerSession } from './timerSessionPlan';
 let openRecord: DashRecord | null = null;
 let session: TimerSession | null = null;
 let synced = false;
+/** ローカルのタイマー操作（開始・終了・ID確定）が最後に起きた時刻 */
+let lastLocalTimerChangeAtMs = 0;
 const listeners = new Set<() => void>();
 
 const SESSION_KEY = 'dash_timer_session_v1';
@@ -61,7 +63,8 @@ export function getTimerSession(): TimerSession | null {
 }
 
 /** セッションを設定する（null で消去）。計測中表示も連動させる */
-export function setTimerSession(next: TimerSession | null): void {
+export function setTimerSession(next: TimerSession | null, local = false): void {
+  if (local) lastLocalTimerChangeAtMs = Date.now();
   session = next;
   if (next?.state === 'running') {
     openRecord = recordFromSession(next);
@@ -76,10 +79,11 @@ export function setTimerSession(next: TimerSession | null): void {
 
 /** セッションだけを更新し、openRecord は現在区間の記録に寄せる */
 export function updateTimerSession(next: TimerSession): void {
-  setTimerSession(next);
+  setTimerSession(next, true);
 }
 
-export function clearTimerSession(): void {
+export function clearTimerSession(local = false): void {
+  if (local) lastLocalTimerChangeAtMs = Date.now();
   if (!session && !openRecord) return;
   session = null;
   openRecord = null;
@@ -115,34 +119,65 @@ export async function loadTimerSession(
     session = sessionFromOpenRecord(restored, pending, Date.now());
     openRecord = pending;
   } else if (restored) {
-    session = restored;
-    openRecord = restored.state === 'running' ? recordFromSession(restored) : null;
+    if (restored.state === 'paused') {
+      // 一時停止は廃止: 過去の一時停止セッションは、区間合計を引き継いで
+      // 今この瞬間から計測を再開する（新しい記録区間は Gate 側で送信する）
+      const nowMs = Date.now();
+      session = {
+        ...restored,
+        state: 'running',
+        recordId: `temp-legacy-${nowMs}`,
+        segmentStartedAtMs: nowMs,
+        updatedAtMs: nowMs,
+      };
+      delete (session as { pausedAtMs?: number }).pausedAtMs;
+      lastLocalTimerChangeAtMs = nowMs;
+      openRecord = recordFromSession(session);
+    } else {
+      session = restored;
+      openRecord = restored.state === 'running' ? recordFromSession(restored) : null;
+    }
   }
   if (session) persistSession();
   emit();
 }
 
-/** /api/data の取得結果でストアをサーバー真値に同期する */
-export function syncOpenRecord(rec: DashRecord | null) {
+/**
+ * /api/data の取得結果でストアをサーバー真値に同期する。
+ * 取得開始（fetchStartedAtMs）より後にローカルで開始したタイマーは、
+ * 古い取得結果（openRecord なし）で消さない。消さなかった場合は true を
+ * 返し、呼び出し側が少し置いて取り直す。
+ */
+export function syncOpenRecord(
+  rec: DashRecord | null,
+  fetchStartedAtMs?: number
+): boolean {
   synced = true;
   if (rec) {
     openRecord = rec;
     session = sessionFromOpenRecord(session, rec, Date.now());
     persistSession();
     emit();
-    return;
+    return false;
+  }
+  if (session?.state === 'running') {
+    const keepLocal =
+      session.recordId.startsWith('temp-') ||
+      (fetchStartedAtMs != null
+        ? lastLocalTimerChangeAtMs >= fetchStartedAtMs
+        : Date.now() - lastLocalTimerChangeAtMs < 15000);
+    if (keepLocal) {
+      if (!openRecord) openRecord = recordFromSession(session);
+      emit();
+      return true;
+    }
+    // 実 ID の区間がサーバーに無い場合は外で止められたものとして消す
+    session = null;
+    persistSession();
   }
   openRecord = null;
-  if (session?.state === 'running') {
-    // 未送信の一時区間は残す（送信後にサーバー記録として戻ってくる）。
-    // 実 ID の区間がサーバーに無い場合は外で止められたものとして消す。
-    // 一時停止は pause 側で session を paused にしてから来るため消えない。
-    if (!session.recordId.startsWith('temp-')) {
-      session = null;
-      persistSession();
-    }
-  }
   emit();
+  return false;
 }
 
 /** 楽観表示用: 開始/終了のローカル変更を即時に反映する */

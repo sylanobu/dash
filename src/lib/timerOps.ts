@@ -1,6 +1,6 @@
 import { DashRecord } from './api';
 import { isoJstFromEpochMs } from './date';
-import { runMutation } from './offlineQueue';
+import { QueuedReason, runMutation } from './offlineQueue';
 import {
   clearTimerSession,
   getOpenRecord,
@@ -16,7 +16,6 @@ import {
   TimerStartInput,
   TimerSession,
   newTimerSession,
-  pauseTimerSession,
   resumeTimerSession,
   withRecordId,
 } from './timerSessionPlan';
@@ -46,6 +45,8 @@ export interface TimerOpResult {
   /** 一時停止・終了で閉じた区間の記録 */
   closed?: DashRecord;
   message?: string;
+  /** 未送信の理由（表示文言の出し分け用） */
+  queuedReason?: QueuedReason;
 }
 
 let opChain: Promise<unknown> = Promise.resolve();
@@ -75,7 +76,7 @@ function recordOf(session: TimerSession, endMs: number | null): DashRecord {
 async function sendStart(
   session: TimerSession,
   label: string
-): Promise<{ queued: boolean }> {
+): Promise<{ queued: boolean; queuedReason?: QueuedReason }> {
   const r = await runMutation<{ id: string }>(
     'recordStart',
     {
@@ -88,7 +89,7 @@ async function sendStart(
     },
     label
   );
-  if (r.status === 'queued') return { queued: true };
+  if (r.status === 'queued') return { queued: true, queuedReason: r.queuedReason };
   if (r.value?.id) {
     const current = getTimerSession();
     if (current) {
@@ -104,13 +105,15 @@ async function sendStop(
   recordId: string,
   stoppedAtMs: number,
   label: string
-): Promise<{ queued: boolean }> {
+): Promise<{ queued: boolean; queuedReason?: QueuedReason }> {
   const r = await runMutation(
     'recordStop',
     { id: recordId, stoppedAt: isoJstFromEpochMs(stoppedAtMs) },
     label
   );
-  return { queued: r.status === 'queued' };
+  return r.status === 'queued'
+    ? { queued: true, queuedReason: r.queuedReason }
+    : { queued: false };
 }
 
 /** タイマーを開始する（セッションがある間は開始しない） */
@@ -121,32 +124,23 @@ export function startTimer(input: TimerStartInput): Promise<TimerOpResult> {
       return { status: 'blocked', message: '計測中です。止めてから開始してください' };
     }
     if (existing?.state === 'paused') {
-      const sameTask =
-        input.taskId && existing.taskId && input.taskId === existing.taskId;
-      const sameWork =
-        existing.name === input.name &&
-        (existing.materialId ?? null) === (input.materialId ?? null);
-      if (sameTask || sameWork) {
-        return resumeTimerInner();
-      }
-      return {
-        status: 'blocked',
-        message: '一時停止中です。再開するか終了してください',
-      };
+      // 一時停止は廃止済み。過去データの一時停止セッションは再開として扱う
+      return resumeTimerInner();
     }
     const nowMs = Date.now();
     const session = newTimerSession(input, `temp-${nowMs}`, nowMs);
-    setTimerSession(session);
+    setTimerSession(session, true);
     try {
-      const { queued } = await sendStart(session, 'タイマー開始');
+      const { queued, queuedReason } = await sendStart(session, 'タイマー開始');
       // Phase 46: 新規セッション開始のバナー（前面表示中は出ない。再開では出さない）
       postTimerStartBanner(session.name || session.material || '学習');
       return {
         status: queued ? 'queued' : 'done',
+        queuedReason,
         record: recordOf(getTimerSession() ?? session, null),
       };
     } catch {
-      clearTimerSession();
+      clearTimerSession(true);
       return { status: 'failed', message: '開始に失敗しました' };
     }
   });
@@ -159,15 +153,16 @@ async function resumeTimerInner(): Promise<TimerOpResult> {
   }
   const nowMs = Date.now();
   const session = resumeTimerSession(paused, `temp-${nowMs}`, nowMs);
-  setTimerSession(session);
+  setTimerSession(session, true);
   try {
-    const { queued } = await sendStart(session, 'タイマー再開');
+    const { queued, queuedReason } = await sendStart(session, 'タイマー再開');
     return {
       status: queued ? 'queued' : 'done',
+        queuedReason,
       record: recordOf(getTimerSession() ?? session, null),
     };
   } catch {
-    setTimerSession(paused);
+    setTimerSession(paused, true);
     return { status: 'failed', message: '再開に失敗しました' };
   }
 }
@@ -177,26 +172,6 @@ export function resumeTimer(): Promise<TimerOpResult> {
   return serialize(resumeTimerInner);
 }
 
-/** 計測中タイマーを一時停止する（現在区間の記録を閉じる） */
-export function pauseTimer(): Promise<TimerOpResult> {
-  return serialize(async () => {
-    const running = getTimerSession();
-    if (!running || running.state !== 'running') {
-      return { status: 'blocked', message: '計測中のタイマーがありません' };
-    }
-    const nowMs = Date.now();
-    const paused = pauseTimerSession(running, nowMs);
-    const closed = recordOf(running, nowMs);
-    setTimerSession(paused);
-    try {
-      const { queued } = await sendStop(running.recordId, nowMs, 'タイマー一時停止');
-      return { status: queued ? 'queued' : 'done', closed };
-    } catch {
-      setTimerSession(running);
-      return { status: 'failed', message: '一時停止に失敗しました' };
-    }
-  });
-}
 
 /**
  * タイマーを終了する。
@@ -209,20 +184,38 @@ export function stopTimer(): Promise<TimerOpResult> {
       return { status: 'blocked', message: '計測中のタイマーがありません' };
     }
     if (session.state === 'paused') {
-      clearTimerSession();
+      clearTimerSession(true);
       removeTimerStartBanner();
       return { status: 'done' };
     }
     const nowMs = Date.now();
     const closed = recordOf(session, nowMs);
-    clearTimerSession();
+    clearTimerSession(true);
     try {
-      const { queued } = await sendStop(session.recordId, nowMs, 'タイマー終了');
+      const { queued, queuedReason } = await sendStop(session.recordId, nowMs, 'タイマー終了');
       removeTimerStartBanner();
-      return { status: queued ? 'queued' : 'done', closed };
+      return { status: queued ? 'queued' : 'done',
+        queuedReason, closed };
     } catch {
-      setTimerSession(session);
+      setTimerSession(session, true);
       return { status: 'failed', message: '終了に失敗しました' };
+    }
+  });
+}
+
+/**
+ * 一時停止廃止の移行: loadTimerSession が一時停止セッションを
+ * running（temp-legacy- ID）へ変換した場合に、新しい記録区間を送信する。
+ */
+export function resumeLegacyPausedIfNeeded(): Promise<void> {
+  return serialize(async () => {
+    const session = getTimerSession();
+    if (!session || session.state !== 'running') return;
+    if (!session.recordId.startsWith('temp-legacy-')) return;
+    try {
+      await sendStart(session, 'タイマー再開');
+    } catch {
+      /* 送信失敗時はセッションを残し、次回起動・再同期で再送する */
     }
   });
 }

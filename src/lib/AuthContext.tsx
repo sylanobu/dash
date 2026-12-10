@@ -32,12 +32,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     (async () => {
-      const t = await loadToken();
-      if (t) {
-        setApiToken(t);
-        setToken(t);
+      try {
+        const t = await loadToken();
+        if (t) {
+          setApiToken(t);
+          setToken(t);
+        }
+      } catch {
+        /* トークンが読めなくてもログイン画面へ進める */
+      } finally {
+        setReady(true);
       }
-      setReady(true);
     })();
   }, []);
 

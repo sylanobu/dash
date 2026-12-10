@@ -97,9 +97,12 @@ struct DashSnapshot: Codable {
     /// 完了済み区間の合計 ms（一時停止中は全区間の合計＝凍結した経過）
     var accumulatedMs: Double?
     var pausedAtEpochMs: Double?
+    /// 一時停止廃止前の paused 状態から変換された計測中か（終了時に区間を閉じ直さない）
+    var legacyPaused: Bool?
 
-    var isActive: Bool { state == "running" || state == "paused" }
-    var isPaused: Bool { state == "paused" }
+    var isActive: Bool { state == "running" }
+    /// 一時停止は廃止済み。過去の paused は読み込み時に計測中へ変換される
+    var isPaused: Bool { false }
 
     /// 区間合計 ms（旧フィールド accumulatedSeconds へフォールバック）
     var accumulatedMsValue: Double {
@@ -116,14 +119,12 @@ struct DashSnapshot: Codable {
       Date(timeIntervalSince1970: (segmentStartMs - accumulatedMsValue) / 1000)
     }
 
-    /// 表示時刻での経過秒（一時停止中は凍結）
+    /// 表示時刻での経過秒
     func elapsedSeconds(at date: Date) -> Double {
       switch state {
-      case "running":
+      case "running", "paused":
         return accumulatedMsValue / 1000
           + max(0, date.timeIntervalSince1970 - segmentStartMs / 1000)
-      case "paused":
-        return accumulatedMsValue / 1000
       default:
         return 0
       }
@@ -482,9 +483,21 @@ struct DashSnapshot: Codable {
   /// タイムライン取得時は WidgetServer.loadForDisplay() でサーバーを先に引く。
   static func load() -> DashSnapshot? {
     if let snap = WidgetServer.cachedSnapshot() {
-      return snap
+      return snap.normalizingLegacyPaused()
     }
-    return loadFromGroup()
+    return loadFromGroup()?.normalizingLegacyPaused()
+  }
+
+  /// 一時停止廃止に伴う移行: paused のまま残ったタイマーは、累計を保って
+  /// 一時停止時刻から計測中として扱う（サーバー側でも新しい区間で再開する）
+  func normalizingLegacyPaused() -> DashSnapshot {
+    guard timer.state == "paused" else { return self }
+    var snap = self
+    snap.timer.state = "running"
+    snap.timer.segmentStartedAtEpochMs = snap.timer.pausedAtEpochMs ?? snap.timer.segmentStartMs
+    snap.timer.startEpochMs = snap.timer.segmentStartedAtEpochMs
+    snap.timer.legacyPaused = true
+    return snap
   }
 
   static func loadFromGroup() -> DashSnapshot? {

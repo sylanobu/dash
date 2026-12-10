@@ -3,7 +3,7 @@
     "name": "しずく",
     "slug": "muse-dash-rn",
     "scheme": "musedash",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "runtimeVersion": {
       "policy": "sdkVersion"
     },
@@ -41,7 +41,8 @@
         "light": "./assets/icon.png",
         "dark": "./assets/icon-dark.png",
         "tinted": "./assets/icon-tinted.png"
-      }
+      },
+      "buildNumber": "2"
     },
     "android": {
       "adaptiveIcon": {

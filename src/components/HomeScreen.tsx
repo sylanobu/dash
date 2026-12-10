@@ -20,11 +20,17 @@ import {
   DashData,
   DashRecord,
   DashTask,
+  FetchFailure,
   recordLabelParts,
 } from '../lib/api';
-import { fetchDataWithCache, loadDataCache } from '../lib/dataCache';
-import { offlineNoticeText } from '../lib/dataCachePlan';
-import { runMutation } from '../lib/offlineQueue';
+import {
+  fetchDataWithCache,
+  loadDataCache,
+  useAutoRefetchWhenCached,
+} from '../lib/dataCache';
+import { cacheNoticeText } from '../lib/dataCachePlan';
+import { useFocusEffect } from 'expo-router';
+import { queuedMessage, runMutation } from '../lib/offlineQueue';
 import { errorReason } from '../lib/errors';
 import { PILL_SPRING } from '../lib/anim';
 import { useAuth } from '../lib/AuthContext';
@@ -45,12 +51,7 @@ import {
   useOpenRecord,
   useTimerSession,
 } from '../lib/timerStore';
-import {
-  pauseTimer,
-  resumeTimer,
-  startTimer,
-  stopTimer,
-} from '../lib/timerOps';
+import { startTimer, stopTimer } from '../lib/timerOps';
 import { TimerSession, timerElapsedMs } from '../lib/timerSessionPlan';
 import { hapticLight, hapticSelection, hapticSuccess } from '../lib/haptics';
 import { requestResync, useResyncHandler } from '../lib/resync';
@@ -103,7 +104,7 @@ export function Elapsed({
   );
 }
 
-/** Phase 46: セッション全体の経過表示（区間合計＋現在区間。一時停止中は凍結） */
+/** セッション全体の経過表示（区間合計＋現在区間） */
 export function SessionElapsed({
   session,
   fontSize,
@@ -191,7 +192,10 @@ export default function HomeScreen() {
   const [err, setErr] = useState('');
   // Phase 47: キャッシュ表示中はその取得時刻を持ち、案内を出す
   const [cachedAt, setCachedAt] = useState<number | null>(null);
+  // キャッシュに寄せた理由（通信断/サーバーエラー）。案内文の出し分け用
+  const [cacheFailure, setCacheFailure] = useState<FetchFailure | null>(null);
   const dataRef = useRef<DashData | null>(null);
+  const loadRef = useRef<() => Promise<boolean>>(async () => false);
   useEffect(() => {
     dataRef.current = data;
   }, [data]);
@@ -222,22 +226,30 @@ export default function HomeScreen() {
       const c = await loadDataCache();
       if (c) {
         setData(c.payload);
-        setCachedAt(c.savedAt);
+        // 案内バナーは取得が実際に失敗したときだけ出す（取得中の誤表示防止）
         haveData = true;
       }
     }
+    const fetchStartedAt = Date.now();
     try {
       const r = await fetchDataWithCache();
       if (r.fromCache) {
         // 表示中の楽観表示（未送信の操作）は古いキャッシュで巻き戻さない
         if (!haveData) setData(r.data);
         setCachedAt(r.cachedAt);
+        setCacheFailure(r.failure);
         setErr('');
         return false;
       }
       setData(r.data);
-      syncOpenRecord(r.data.openRecord);
+      const keptLocal = syncOpenRecord(r.data.openRecord, fetchStartedAt);
+      if (keptLocal) {
+        // 取得開始後に開始したタイマーを古い結果で消さない。
+        // 少し置いて取り直し、サーバー記録で確定させる
+        setTimeout(() => void loadRef.current(), 1500);
+      }
       setCachedAt(null);
+      setCacheFailure(null);
       setErr('');
       return true;
     } catch (e) {
@@ -257,8 +269,9 @@ export default function HomeScreen() {
       async (payload) => {
         if (payload.data) {
           setData(payload.data);
-          syncOpenRecord(payload.data.openRecord);
+          syncOpenRecord(payload.data.openRecord, payload.fetchedAtMs);
           setCachedAt(null);
+          setCacheFailure(null);
           setErr('');
           return;
         }
@@ -269,10 +282,25 @@ export default function HomeScreen() {
   );
 
   useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+
+  useEffect(() => {
     // 初回データ取得（以降は pull-to-refresh / 操作後の再取得）
     // eslint-disable-next-line react-hooks/set-state-in-effect
     load();
   }, [load]);
+
+  // キャッシュ表示中は手動再読み込みなしで自動再取得する
+  // （間隔を空けたリトライ＋フォアグラウンド復帰時の即時再取得）
+  useAutoRefetchWhenCached(cachedAt != null, load);
+
+  // タブに戻ってきたとき、キャッシュ表示中なら即座に取り直す
+  useFocusEffect(
+    useCallback(() => {
+      if (cachedAt != null) void load();
+    }, [cachedAt, load])
+  );
 
   // Phase 10（項目14）: 目標時間（タスクの目安）に到達したら触覚のみ。
   // （Phase 18 で終了サウンドはユーザー判断により廃止。音は鳴らさない）
@@ -352,7 +380,7 @@ export default function HomeScreen() {
           next ? 'タスク完了' : 'タスクを未完了に戻す'
         );
         if (r.status === 'queued') {
-          flash('オフラインのため、接続が戻ったら送信します');
+          flash(queuedMessage(r.queuedReason));
           return;
         }
         if (next) {
@@ -377,9 +405,8 @@ export default function HomeScreen() {
   );
 
   /**
-   * タイマー操作（Phase 46: 開始・一時停止・再開・終了）。
-   * 実処理は timerOps（セグメントモデル＋直列化＋失敗時ロールバック）。
-   * 一時停止中は記録行が閉じ、再開で新しい行が始まる。
+   * タイマー操作（開始・終了）。
+   * 実処理は timerOps（直列化＋失敗時ロールバック）。
    */
   const insertClosed = useCallback((closed: DashRecord) => {
     setData((d) =>
@@ -413,7 +440,7 @@ export default function HomeScreen() {
         return;
       }
       if (r.status === 'queued') {
-        flash('オフラインのため、接続が戻ったら送信します');
+        flash(queuedMessage(r.queuedReason));
         return;
       }
       flash('タイマーを開始しました');
@@ -443,36 +470,7 @@ export default function HomeScreen() {
     );
   }, [data, freeName, freeSubject, sel, start]);
 
-  const pause = useCallback(async () => {
-    const r = await pauseTimer();
-    if (r.status === 'blocked' || r.status === 'failed') {
-      flash(r.message || '一時停止に失敗しました');
-      return;
-    }
-    hapticLight();
-    if (r.closed) insertClosed(r.closed);
-    if (r.status === 'queued') {
-      flash('オフラインのため、接続が戻ったら送信します');
-      return;
-    }
-    flash('一時停止しました');
-    load();
-  }, [flash, insertClosed, load]);
 
-  const resume = useCallback(async () => {
-    hapticSelection();
-    const r = await resumeTimer();
-    if (r.status === 'blocked' || r.status === 'failed') {
-      flash(r.message || '再開に失敗しました');
-      return;
-    }
-    if (r.status === 'queued') {
-      flash('オフラインのため、接続が戻ったら送信します');
-      return;
-    }
-    flash('タイマーを再開しました');
-    load();
-  }, [flash, load]);
 
   const stop = useCallback(async () => {
     const r = await stopTimer();
@@ -483,7 +481,7 @@ export default function HomeScreen() {
     hapticLight();
     if (r.closed) insertClosed(r.closed);
     if (r.status === 'queued') {
-      flash('オフラインのため、接続が戻ったら送信します');
+      flash(queuedMessage(r.queuedReason));
       return;
     }
     flash(r.closed ? '記録を保存しました' : 'タイマーを終了しました');
@@ -576,7 +574,7 @@ export default function HomeScreen() {
             'タスクの日付変更'
           );
           if (r.status === 'queued') {
-            flash('オフラインのため、接続が戻ったら送信します');
+            flash(queuedMessage(r.queuedReason));
             return;
           }
           load();
@@ -611,7 +609,7 @@ export default function HomeScreen() {
             'タスクの削除'
           );
           if (r.status === 'queued') {
-            flash('オフラインのため、接続が戻ったら送信します');
+            flash(queuedMessage(r.queuedReason));
             return;
           }
           load();
@@ -667,7 +665,7 @@ export default function HomeScreen() {
             '記録の編集'
           );
           if (r.status === 'queued') {
-            flash('オフラインのため、接続が戻ったら送信します');
+            flash(queuedMessage(r.queuedReason));
             return;
           }
           load();
@@ -789,7 +787,7 @@ export default function HomeScreen() {
         {cachedAt != null && (
           <View style={styles.offlineNotice}>
             <Text style={styles.offlineNoticeText}>
-              {offlineNoticeText(cachedAt, data.today)}
+              {cacheNoticeText(cachedAt, data.today, cacheFailure)}
             </Text>
             <Pressable onPress={() => void requestResync('all')} hitSlop={8}>
               <Text style={styles.offlineRetry}>再読み込み</Text>
@@ -814,39 +812,16 @@ export default function HomeScreen() {
           {session ? (
             <View>
               <View style={styles.tnameRow}>
-                {session.state === 'running' ? (
-                  <LiveDot size={8} />
-                ) : (
-                  <Text style={styles.pausedMark}>一時停止中</Text>
-                )}
+                <LiveDot size={8} />
                 <Text style={styles.tname} numberOfLines={1}>
                   {session.material && !session.name.startsWith(session.material)
                     ? `${session.material} | ${session.name}`
                     : session.name}
                 </Text>
-                <Text style={styles.tstart}>
-                  {session.state === 'running'
-                    ? `${fmtTime(open?.start)} 開始`
-                    : '再開できます'}
-                </Text>
+                <Text style={styles.tstart}>{`${fmtTime(open?.start)} 開始`}</Text>
               </View>
               <SessionElapsed session={session} />
               <View style={styles.timerBtnRow}>
-                {session.state === 'running' ? (
-                  <Btn
-                    label="一時停止"
-                    variant="ghost"
-                    onPress={() => void pause()}
-                    style={{ flex: 1 }}
-                  />
-                ) : (
-                  <Btn
-                    label="再開する"
-                    variant="blue"
-                    onPress={() => void resume()}
-                    style={{ flex: 1 }}
-                  />
-                )}
                 <Btn
                   label="終了する"
                   variant="ghost"
@@ -994,8 +969,8 @@ export default function HomeScreen() {
         onToggle={toggle}
         onStart={start}
         onStartTask={startTask}
-        onPause={() => void pause()}
-        onResume={() => void resume()}
+        
+        
         onStop={() => void stop()}
         onEditTask={setEditTask}
       />

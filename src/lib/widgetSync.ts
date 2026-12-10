@@ -307,6 +307,28 @@ function applySnapshotTimer(): boolean {
   const session = getTimerSession();
   if (session && snap.updatedAtEpochMs <= session.updatedAtMs) return false;
   const t: WidgetTimerSnap = snap.timer;
+  if (t.state === 'paused') {
+    // 一時停止は廃止: 過去の一時停止スナップショットは、区間合計を
+    // 引き継いで今から計測中として取り込む（新規区間は Gate 側で送信）
+    const nowMs = Date.now();
+    setTimerSession({
+      state: 'running',
+      recordId: `temp-legacy-${nowMs}`,
+      name: t.name ?? '',
+      materialId: t.materialId ?? null,
+      material: t.material ?? '',
+      subject: t.subject ?? '',
+      ...(t.taskId ? { taskId: t.taskId } : {}),
+      segmentStartedAtMs: nowMs,
+      accumulatedMs: t.accumulatedMs ?? 0,
+      firstStartedAtMs:
+        session && session.name === t.name
+          ? session.firstStartedAtMs
+          : (t.segmentStartedAtEpochMs ?? nowMs) - (t.accumulatedMs ?? 0),
+      updatedAtMs: snap.updatedAtEpochMs,
+    }, true);
+    return true;
+  }
   if (t.state === 'idle') {
     if (session) {
       clearTimerSession();
@@ -328,7 +350,6 @@ function applySnapshotTimer(): boolean {
       session && session.name === t.name
         ? session.firstStartedAtMs
         : t.segmentStartedAtEpochMs - t.accumulatedMs,
-    ...(t.state === 'paused' ? { pausedAtMs: t.pausedAtEpochMs } : {}),
     updatedAtMs: snap.updatedAtEpochMs,
   };
   setTimerSession(next);
@@ -417,8 +438,9 @@ async function writeSnapshot(): Promise<void> {
     const flushed = await flushWidgetActions().catch(() => 0);
     if (flushed > 0) {
       try {
+        const fetchStartedAt = Date.now();
         lastData = await fetchData();
-        syncOpenRecord(lastData.openRecord);
+        syncOpenRecord(lastData.openRecord, fetchStartedAt);
         const pending = pendingOpenRecord();
         if (pending && !getOpenRecord()) setOpenRecordLocal(pending);
       } catch {
@@ -657,8 +679,9 @@ export async function syncWidgetNow(): Promise<void> {
   await ensureWidgetPairing().catch(() => {});
   await flushWidgetActions().catch(() => 0);
   try {
+    const fetchStartedAt = Date.now();
     lastData = await fetchData();
-    syncOpenRecord(lastData.openRecord);
+    syncOpenRecord(lastData.openRecord, fetchStartedAt);
     const pending = pendingOpenRecord();
     if (pending && !getOpenRecord()) setOpenRecordLocal(pending);
   } catch {

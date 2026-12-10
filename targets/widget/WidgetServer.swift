@@ -1,4 +1,5 @@
 import Foundation
+import WidgetKit
 
 // サーバー取得方式（2026-12-10）: ウィジェットは Worker の
 // /api/widget/snapshot から直接データを取得する。App Group は
@@ -124,7 +125,7 @@ enum WidgetServer {
     }
     var request = URLRequest(url: url)
     request.httpMethod = "GET"
-    request.timeoutInterval = 10
+    request.timeoutInterval = 4
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     request.setValue(deviceID(), forHTTPHeaderField: "X-Widget-Device")
     var diag = fetchDiag()
@@ -168,15 +169,25 @@ enum WidgetServer {
     }
   }
 
-  /// 表示用スナップショットの取得順序: サーバー → キャッシュ → App Group。
+  /// 表示用スナップショット: キャッシュがあれば即返し、古ければ裏で
+  /// サーバー取得して再描画する（表示がサーバー往復を待たない）。
+  /// キャッシュが無いときだけサーバー → App Group の順に待つ。
   static func loadForDisplay() async -> DashSnapshot? {
-    if let snap = await refresh() {
-      return snap
-    }
     if let snap = cachedSnapshot() {
       var diag = fetchDiag()
       diag.source = "cache"
       saveDiag(diag)
+      let fetchedAt = UserDefaults.standard.double(forKey: fetchedAtKey)
+      if Date().timeIntervalSince1970 * 1000 - fetchedAt > 120_000 {
+        Task {
+          if await refresh() != nil {
+            WidgetCenter.shared.reloadAllTimelines()
+          }
+        }
+      }
+      return snap
+    }
+    if let snap = await refresh() {
       return snap
     }
     return DashSnapshot.loadFromGroup()
@@ -192,7 +203,7 @@ enum WidgetServer {
     }
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
-    request.timeoutInterval = 10
+    request.timeoutInterval = 6
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     request.setValue(deviceID(), forHTTPHeaderField: "X-Widget-Device")
