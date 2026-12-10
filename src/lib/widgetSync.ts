@@ -458,9 +458,9 @@ async function writeSnapshot(): Promise<void> {
       currentEvents(2)
     );
     writeAuth();
+    // 主経路: App Group へ書いて即リロード（タイマー等のリアルタイム反映）
     writeGroupValue(SNAPSHOT_KEY, JSON.stringify(snap));
-    // サーバー取得方式: ウィジェットはサーバーから読むため、設定と
-    // タイマー状態をサーバーへ寄せる（変更時のみ送信）
+    // フォールバック用: 設定とタイマー状態をサーバーへも寄せる（変更時のみ送信）
     void syncWidgetServerSettings().catch(() => {});
     void syncWidgetTimerState(snap).catch(() => {});
     verifySnapshotWrite(snap);
@@ -673,8 +673,8 @@ export function initWidgetSync(): void {
  */
 export async function syncWidgetNow(): Promise<void> {
   if (Platform.OS !== 'ios') return;
-  // サーバー取得方式: 入れ直し直後はサーバーの設定を復元し、
-  // ウィジェットのペアリング受付を開く
+  // フォールバック経路の維持: 入れ直し直後はサーバーの設定を復元し、
+  // ウィジェットのペアリング受付を開く（主経路は App Group）
   await restoreWidgetServerSettingsOnce().catch(() => {});
   await ensureWidgetPairing().catch(() => {});
   await flushWidgetActions().catch(() => 0);
@@ -822,11 +822,11 @@ export async function clearWidgetSnapshot(): Promise<void> {
   }
 }
 
-/* ---------- サーバー取得方式（2026-12-10） ----------
- * ウィジェットは Worker の /api/widget/snapshot から直接取得する。
+/* ---------- サーバー取得（フォールバック、2026-12-10 本人決定で降格） ----------
+ * 主経路は App Group 共有コンテナ（書き込み＋即リロード）。
+ * サーバー経路は App Group が使えない場合の保険として残す:
  * アプリは設定（試験リスト等）とタイマー状態をサーバーへ同期し、
- * ウィジェット端末のペアリング受付を開く。App Group 経路は
- * フォールバックとして併存する。 */
+ * ウィジェット端末のペアリング受付を開く。 */
 
 export interface WidgetServerStatus {
   widgetConfigured: boolean;

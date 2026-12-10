@@ -61,8 +61,8 @@ enum WidgetActionStore {
 
   static func toggle(taskId: String, done: Bool) async {
     guard !taskId.isEmpty else { return }
-    // 即時描画: 先にローカル表示を変えて再描画し、送信は後ろで行う。
-    // ローカルにタスクが無いときだけサーバー取得してからもう一度試す
+    // 即時描画: 先に App Group の表示を変えて再描画し、送信は後ろで行う。
+    // ローカルにタスクが無いときだけ最新化してからもう一度試す
     if await applyToggle(taskId: taskId, done: done) { return }
     await refreshFromServer()
     _ = await applyToggle(taskId: taskId, done: done)
@@ -99,7 +99,7 @@ enum WidgetActionStore {
   }
 
   static func startTimer(taskId: String?) async {
-    // 即時描画: ローカル表示を先に変える。ローカルが使えないときだけ取得する
+    // 即時描画: App Group の表示を先に変える。使えないときだけ最新化する
     if DashSnapshot.load() == nil || DashSnapshot.load()?.isStale(on: Date()) == true {
       await refreshFromServer()
     }
@@ -302,27 +302,54 @@ enum WidgetActionStore {
     }
   }
 
-  // MARK: - 保留キュー（自コンテナ）とサーバー送信
+  // MARK: - 保留キュー（App Group 主経路）とサーバー送信
+  //
+  // キューは App Group の全候補 suite へ書く。アプリがフォアグラウンド
+  // 復帰時に読み取って offlineQueue へ流す。サーバー送信（sendAction）は
+  // アプリ未起動でも真値へ寄せるための加速経路で、成功した分は
+  // キューから外れる。読み取りは全候補＋サーバー型時代の自コンテナ
+  // キューを actionId で重複排除して統合する。
+
+  static func hasPendingActions() -> Bool {
+    !loadQueue().isEmpty
+  }
 
   private static func loadQueue() -> [WidgetPendingAction] {
-    guard let json = UserDefaults.standard.string(forKey: pendingKey),
-          let data = json.data(using: .utf8),
-          let actions = try? JSONDecoder().decode([WidgetPendingAction].self, from: data) else {
-      return []
+    var seen: Set<String> = []
+    var merged: [WidgetPendingAction] = []
+    func ingest(_ json: String?) {
+      guard let json, let data = json.data(using: .utf8),
+            let actions = try? JSONDecoder().decode([WidgetPendingAction].self, from: data) else {
+        return
+      }
+      for action in actions where !seen.contains(action.actionId) {
+        seen.insert(action.actionId)
+        merged.append(action)
+      }
     }
-    return actions
+    for id in AppGroupResolver.candidateIDs() {
+      ingest(UserDefaults(suiteName: id)?.string(forKey: pendingKey))
+    }
+    // サーバー型時代に自コンテナへ積まれた分を引き継ぐ
+    ingest(UserDefaults.standard.string(forKey: pendingKey))
+    return merged.sorted { $0.createdAtEpochMs < $1.createdAtEpochMs }
   }
 
   private static func saveQueue(_ actions: [WidgetPendingAction]) {
+    UserDefaults.standard.removeObject(forKey: pendingKey)
     if actions.isEmpty {
-      UserDefaults.standard.removeObject(forKey: pendingKey)
+      for id in AppGroupResolver.candidateIDs() {
+        UserDefaults(suiteName: id)?.removeObject(forKey: pendingKey)
+      }
       return
     }
     guard let data = try? JSONEncoder().encode(actions),
           let json = String(data: data, encoding: .utf8) else {
       return
     }
-    UserDefaults.standard.set(json, forKey: pendingKey)
+    for id in AppGroupResolver.candidateIDs() {
+      UserDefaults(suiteName: id)?.set(json, forKey: pendingKey)
+    }
   }
 
   /// lock 保持中に呼ぶこと
@@ -416,10 +443,10 @@ enum WidgetActionStore {
     return status
   }
 
-  /// 保留キューを順序どおりに流す。失敗したらそこで止める（順序維持）。
-  /// 操作前にサーバー最新へ寄せる（古いキャッシュでの操作を防ぐ）
+  /// 操作前に表示スナップショットを最新へ寄せる。App Group 主経路のため
+  /// 通常はサーバー往復なしで即返る（古い・無いときだけサーバー取得）。
   private static func refreshFromServer() async {
-    _ = await WidgetServer.refresh()
+    _ = await WidgetServer.loadForDisplay()
   }
 
   static func flushQueue() async {

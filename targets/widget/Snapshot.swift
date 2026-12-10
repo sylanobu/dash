@@ -479,13 +479,14 @@ struct DashSnapshot: Codable {
     }
   }
 
-  /// 同期読み取り: サーバーキャッシュ優先、無ければ App Group（フォールバック）。
-  /// タイムライン取得時は WidgetServer.loadForDisplay() でサーバーを先に引く。
+  /// 同期読み取り: App Group 優先（主経路）。アプリの書き込みと
+  /// ウィジェットの楽観更新がそのまま表示に効く。App Group に
+  /// 無いときだけサーバーキャッシュへ落とす。
   static func load() -> DashSnapshot? {
-    if let snap = WidgetServer.cachedSnapshot() {
+    if let snap = loadFromGroup() {
       return snap.normalizingLegacyPaused()
     }
-    return loadFromGroup()?.normalizingLegacyPaused()
+    return WidgetServer.cachedSnapshot()?.normalizingLegacyPaused()
   }
 
   /// 一時停止廃止に伴う移行: paused のまま残ったタイマーは、累計を保って
@@ -554,7 +555,7 @@ struct DashSnapshot: Codable {
     return nil
   }
 
-  /// 楽観更新の保存: サーバーキャッシュ（主）と全候補の App Group（フォールバック）へ書く
+  /// 楽観更新の保存: 全候補の App Group（主）とサーバーキャッシュ（フォールバック）へ書く
   func save() {
     WidgetServer.saveCache(self)
     var copy = self

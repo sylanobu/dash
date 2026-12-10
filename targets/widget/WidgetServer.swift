@@ -1,9 +1,11 @@
 import Foundation
 import WidgetKit
 
-// サーバー取得方式（2026-12-10）: ウィジェットは Worker の
-// /api/widget/snapshot から直接データを取得する。App Group は
-// フォールバックとして残すが主経路ではない。
+// データ方式（2026-12-10 本人決定で App Group 主経路へ復帰）:
+// ウィジェットは App Group 共有コンテナのスナップショットを主経路とし、
+// Worker の /api/widget/snapshot はフォールバック（App Group が無い・
+// 古い日付のときだけ使う）。タイマー等のリアルタイム反映は
+// App Group 書き込み＋タイムライン即時リロードで担保する。
 //
 // - 認証: Info.plist の DashWidgetToken（埋め込み）＋端末 ID
 //   （X-Widget-Device。自コンテナに永続化）。サーバー側で
@@ -86,12 +88,26 @@ enum WidgetServer {
     UserDefaults.standard.set(json, forKey: cacheKey)
   }
 
+  /// アプリが App Group へ書く認証・設定（dashWidgetAuth）。主経路の設定源。
+  private static func groupAuth() -> [String: Any]? {
+    for id in AppGroupResolver.candidateIDs() {
+      if let json = UserDefaults(suiteName: id)?.string(forKey: "dashWidgetAuth"),
+         let data = json.data(using: .utf8),
+         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+        return obj
+      }
+    }
+    return nil
+  }
+
   static var badgeEnabled: Bool {
-    UserDefaults.standard.object(forKey: badgeKey) as? Bool ?? true
+    if let badge = groupAuth()?["badge"] as? Bool { return badge }
+    return UserDefaults.standard.object(forKey: badgeKey) as? Bool ?? true
   }
 
   static var timerStartNotifyEnabled: Bool {
-    UserDefaults.standard.object(forKey: bannerKey) as? Bool ?? true
+    if let banner = groupAuth()?["timerStartNotify"] as? Bool { return banner }
+    return UserDefaults.standard.object(forKey: bannerKey) as? Bool ?? true
   }
 
   static func fetchDiag() -> FetchDiag {
@@ -169,28 +185,36 @@ enum WidgetServer {
     }
   }
 
-  /// 表示用スナップショット: キャッシュがあれば即返し、古ければ裏で
-  /// サーバー取得して再描画する（表示がサーバー往復を待たない）。
-  /// キャッシュが無いときだけサーバー → App Group の順に待つ。
+  /// 表示用スナップショット: App Group 主経路。
+  /// - App Group に今日のスナップショットがあり新しければ即返す
+  ///   （サーバー往復なし＝リアルタイム）。
+  /// - 今日のものだが 30 分以上古く、保留アクションが無いときだけ
+  ///   サーバー真値で寄せて App Group へ書き戻す（アプリ未起動時の保険）。
+  /// - App Group が無い・古い日付のときはサーバー → キャッシュ → App Group。
   static func loadForDisplay() async -> DashSnapshot? {
-    if let snap = cachedSnapshot() {
-      var diag = fetchDiag()
-      diag.source = "cache"
-      saveDiag(diag)
-      let fetchedAt = UserDefaults.standard.double(forKey: fetchedAtKey)
-      if Date().timeIntervalSince1970 * 1000 - fetchedAt > 120_000 {
-        Task {
-          if await refresh() != nil {
-            WidgetCenter.shared.reloadAllTimelines()
-          }
-        }
+    let group = DashSnapshot.loadFromGroup()
+    if let group, !group.isStale(on: Date()) {
+      let ageMs = Date().timeIntervalSince1970 * 1000 - group.updatedAtEpochMs
+      if ageMs < 1_800_000 || WidgetActionStore.hasPendingActions() {
+        var diag = fetchDiag()
+        diag.source = "group"
+        saveDiag(diag)
+        return group.normalizingLegacyPaused()
       }
-      return snap
+      if let server = await refresh(), server.date == group.date {
+        server.save()
+        return server.normalizingLegacyPaused()
+      }
+      return group.normalizingLegacyPaused()
     }
-    if let snap = await refresh() {
-      return snap
+    if let server = await refresh() {
+      server.save()
+      return server.normalizingLegacyPaused()
     }
-    return DashSnapshot.loadFromGroup()
+    if let cached = cachedSnapshot() {
+      return cached.normalizingLegacyPaused()
+    }
+    return group?.normalizingLegacyPaused()
   }
 
   // MARK: - 操作送信

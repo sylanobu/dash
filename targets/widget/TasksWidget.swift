@@ -28,7 +28,8 @@ struct DashProvider: TimelineProvider {
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<DashEntry>) -> Void) {
     Task {
-      // サーバー取得方式: 保留キューを流してからサーバー最新を引く
+      // App Group 主経路: 保留キューを流してから共有スナップショットを読む
+      // （古い・無いときだけサーバー取得へ落とす）
       await WidgetActionStore.flushQueue()
       let snap = await WidgetServer.loadForDisplay()
       let now = Date()

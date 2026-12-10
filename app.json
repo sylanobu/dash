@@ -3,7 +3,7 @@
     "name": "しずく",
     "slug": "muse-dash-rn",
     "scheme": "musedash",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "runtimeVersion": {
       "policy": "sdkVersion"
     },
@@ -42,7 +42,7 @@
         "dark": "./assets/icon-dark.png",
         "tinted": "./assets/icon-tinted.png"
       },
-      "buildNumber": "2"
+      "buildNumber": "3"
     },
     "android": {
       "adaptiveIcon": {
@@ -73,6 +73,7 @@
           "enableRemoteNotifications": false
         }
       ],
+      "./plugins/with-adhoc-entitlements.js",
       "@bacons/apple-targets",
       "./plugins/with-dash-app-intents.js"
     ],

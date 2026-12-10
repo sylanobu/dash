@@ -27,6 +27,7 @@ struct ScheduleProvider: TimelineProvider {
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<ScheduleEntry>) -> Void) {
     Task {
+      // App Group 主経路: 保留キューを流してから共有スナップショットを読む
       await WidgetActionStore.flushQueue()
       let snap = await WidgetServer.loadForDisplay()
       let now = Date()
