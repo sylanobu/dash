@@ -71,25 +71,25 @@ enum WidgetActionStore {
   private static func applyToggle(taskId: String, done: Bool) async -> Bool {
     var action: WidgetPendingAction?
     var remaining = 0
-    lock.lock()
-    if var snap = DashSnapshot.load(),
-       let idx = snap.tasks.firstIndex(where: { $0.id == taskId }) {
-      snap.tasks[idx].done = done
-      snap.recomputeCounts()
-      snap.updatedAtEpochMs = nowMs()
-      snap.save()
-      remaining = snap.remainingCount
-      let a = WidgetPendingAction(
-        actionId: UUID().uuidString,
-        kind: "toggle",
-        taskId: taskId,
-        done: done,
-        createdAtEpochMs: nowMs()
-      )
-      appendAction(a)
-      action = a
+    lock.withLock {
+          if var snap = DashSnapshot.load(),
+             let idx = snap.tasks.firstIndex(where: { $0.id == taskId }) {
+            snap.tasks[idx].done = done
+            snap.recomputeCounts()
+            snap.updatedAtEpochMs = nowMs()
+            snap.save()
+            remaining = snap.remainingCount
+            let a = WidgetPendingAction(
+              actionId: UUID().uuidString,
+              kind: "toggle",
+              taskId: taskId,
+              done: done,
+              createdAtEpochMs: nowMs()
+            )
+            appendAction(a)
+            action = a
+          }
     }
-    lock.unlock()
     guard let action else { return false }
     reloadAll()
     updateBadge(remaining)
@@ -108,58 +108,58 @@ enum WidgetActionStore {
     var taskTitle = ""
     var taskMaterialId: String?
     var taskSubject: String?
-    lock.lock()
-    if var snap = DashSnapshot.load(), !snap.isStale(on: Date()),
-       snap.timer.state == "idle" {
-      let task: DashSnapshot.Task?
-      if let taskId, !taskId.isEmpty {
-        task = snap.tasks.first(where: { $0.id == taskId && !$0.done })
-      } else {
-        task = snap.remainingTasks.first
-      }
-      if let task {
-        let now = nowMs()
-        let tempId = "temp-w\(Int(now))"
-        snap.timer = DashSnapshot.Timer(
-          state: "running",
-          materialName: materialName(of: task),
-          startEpochMs: now,
-          accumulatedSeconds: 0,
-          recordId: tempId,
-          taskId: task.id,
-          name: task.title,
-          materialId: task.materialId,
-          material: task.material,
-          subject: task.subject,
-          segmentStartedAtEpochMs: now,
-          accumulatedMs: 0,
-          pausedAtEpochMs: nil
-        )
-        snap.updatedAtEpochMs = now
-        snap.save()
-        let a = WidgetPendingAction(
-          actionId: UUID().uuidString,
-          kind: "timerStart",
-          taskId: task.id,
-          name: task.title,
-          materialId: task.materialId,
-          material: task.material,
-          subject: task.subject,
-          tempId: tempId,
-          startedAtEpochMs: now,
-          accumulatedMs: 0,
-          segmentStartedAtEpochMs: now,
-          createdAtEpochMs: now
-        )
-        appendAction(a)
-        action = a
-        startedSnap = snap
-        taskTitle = task.title
-        taskMaterialId = task.materialId
-        taskSubject = task.subject
-      }
+    lock.withLock {
+          if var snap = DashSnapshot.load(), !snap.isStale(on: Date()),
+             snap.timer.state == "idle" {
+            let task: DashSnapshot.Task?
+            if let taskId, !taskId.isEmpty {
+              task = snap.tasks.first(where: { $0.id == taskId && !$0.done })
+            } else {
+              task = snap.remainingTasks.first
+            }
+            if let task {
+              let now = nowMs()
+              let tempId = "temp-w\(Int(now))"
+              snap.timer = DashSnapshot.Timer(
+                state: "running",
+                materialName: materialName(of: task),
+                startEpochMs: now,
+                accumulatedSeconds: 0,
+                recordId: tempId,
+                taskId: task.id,
+                name: task.title,
+                materialId: task.materialId,
+                material: task.material,
+                subject: task.subject,
+                segmentStartedAtEpochMs: now,
+                accumulatedMs: 0,
+                pausedAtEpochMs: nil
+              )
+              snap.updatedAtEpochMs = now
+              snap.save()
+              let a = WidgetPendingAction(
+                actionId: UUID().uuidString,
+                kind: "timerStart",
+                taskId: task.id,
+                name: task.title,
+                materialId: task.materialId,
+                material: task.material,
+                subject: task.subject,
+                tempId: tempId,
+                startedAtEpochMs: now,
+                accumulatedMs: 0,
+                segmentStartedAtEpochMs: now,
+                createdAtEpochMs: now
+              )
+              appendAction(a)
+              action = a
+              startedSnap = snap
+              taskTitle = task.title
+              taskMaterialId = task.materialId
+              taskSubject = task.subject
+            }
+          }
     }
-    lock.unlock()
     guard let action, let startedSnap else { return }
     reloadAll()
     await onTimerStarted(startedSnap)
@@ -175,33 +175,33 @@ enum WidgetActionStore {
     var action: WidgetPendingAction?
     var recordId: String?
     var wasPaused = false
-    lock.lock()
-    if var snap = DashSnapshot.load(), snap.timer.isActive {
-      recordId = snap.timer.recordId
-      wasPaused = snap.timer.legacyPaused == true
-      let now = nowMs()
-      let pausedAt = snap.timer.pausedAtEpochMs ?? now
-      let accumulated = snap.timer.accumulatedMsValue
-      snap.timer = DashSnapshot.Timer(state: "idle")
-      snap.updatedAtEpochMs = now
-      snap.save()
-      if let recordId {
-        let a = WidgetPendingAction(
-          actionId: UUID().uuidString,
-          kind: "timerStop",
-          recordId: recordId,
-          // 一時停止中は区間が一時停止時刻で閉じ済みのため、その時刻を残す
-          stoppedAtEpochMs: wasPaused ? pausedAt : now,
-          accumulatedMs: accumulated,
-          pausedAtEpochMs: wasPaused ? pausedAt : nil,
-          paused: wasPaused,
-          createdAtEpochMs: now
-        )
-        appendAction(a)
-        action = a
-      }
+    lock.withLock {
+          if var snap = DashSnapshot.load(), snap.timer.isActive {
+            recordId = snap.timer.recordId
+            wasPaused = snap.timer.legacyPaused == true
+            let now = nowMs()
+            let pausedAt = snap.timer.pausedAtEpochMs ?? now
+            let accumulated = snap.timer.accumulatedMsValue
+            snap.timer = DashSnapshot.Timer(state: "idle")
+            snap.updatedAtEpochMs = now
+            snap.save()
+            if let recordId {
+              let a = WidgetPendingAction(
+                actionId: UUID().uuidString,
+                kind: "timerStop",
+                recordId: recordId,
+                // 一時停止中は区間が一時停止時刻で閉じ済みのため、その時刻を残す
+                stoppedAtEpochMs: wasPaused ? pausedAt : now,
+                accumulatedMs: accumulated,
+                pausedAtEpochMs: wasPaused ? pausedAt : nil,
+                paused: wasPaused,
+                createdAtEpochMs: now
+              )
+              appendAction(a)
+              action = a
+            }
+          }
     }
-    lock.unlock()
     reloadAll()
     await onTimerStopped()
     guard let action else { return }
@@ -231,9 +231,9 @@ enum WidgetActionStore {
       estMinutes: estMinutes,
       createdAtEpochMs: nowMs()
     )
-    lock.lock()
-    appendAction(action)
-    lock.unlock()
+    lock.withLock {
+          appendAction(action)
+    }
     let status = await sendAction(action)
     return status == 200
   }
@@ -365,9 +365,9 @@ enum WidgetActionStore {
   }
 
   private static func removeAction(_ actionId: String) {
-    lock.lock()
-    removeActionLocked(actionId)
-    lock.unlock()
+    lock.withLock {
+          removeActionLocked(actionId)
+    }
   }
 
   /// 保留アクションをサーバー送信用の body へ変換する
@@ -419,19 +419,7 @@ enum WidgetActionStore {
     if status == 200 {
       if (action.kind == "timerStart" || action.kind == "timerResume"),
          let realId = json?["recordId"] as? String, let tempId = action.tempId {
-        lock.lock()
-        if var snap = DashSnapshot.load(), snap.timer.recordId == tempId {
-          snap.timer.recordId = realId
-          snap.updatedAtEpochMs = nowMs()
-          snap.save()
-        }
-        // 後続の保留アクション（一時停止・終了）が temp ID を指していたら実IDへ寄せる
-        var queue = loadQueue().filter { $0.actionId != action.actionId }
-        for i in queue.indices where queue[i].recordId == tempId {
-          queue[i].recordId = realId
-        }
-        saveQueue(queue)
-        lock.unlock()
+        adoptRealRecordId(tempId: tempId, realId: realId, actionId: action.actionId)
         reloadAll()
       } else {
         removeAction(action.actionId)
@@ -441,6 +429,24 @@ enum WidgetActionStore {
       removeAction(action.actionId)
     }
     return status
+  }
+
+  /// temp ID を実 recordId へ寄せる（同期関数。async 文脈で NSLock を
+  /// 直接 lock/unlock すると Swift 6 でエラーになるため分離する）
+  private static func adoptRealRecordId(tempId: String, realId: String, actionId: String) {
+    lock.withLock {
+      if var snap = DashSnapshot.load(), snap.timer.recordId == tempId {
+        snap.timer.recordId = realId
+        snap.updatedAtEpochMs = nowMs()
+        snap.save()
+      }
+      // 後続の保留アクション（一時停止・終了）が temp ID を指していたら実IDへ寄せる
+      var queue = loadQueue().filter { $0.actionId != actionId }
+      for i in queue.indices where queue[i].recordId == tempId {
+        queue[i].recordId = realId
+      }
+      saveQueue(queue)
+    }
   }
 
   /// 操作前に表示スナップショットを最新へ寄せる。App Group 主経路のため

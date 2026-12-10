@@ -408,22 +408,23 @@ struct DashSnapshot: Codable {
   }
 
   /// 表示名「教材│内容」（教材名が先頭。並び順のキー）
-  var taskDisplayLabel: (Task) -> String {
-    { task in
-      if let material = task.material, !material.isEmpty, !task.title.hasPrefix(material) {
-        return "\(material)│\(task.title)"
-      }
-      return task.title
+  static func taskDisplayLabel(_ task: Task) -> String {
+    if let material = task.material, !material.isEmpty, !task.title.hasPrefix(material) {
+      return "\(material)│\(task.title)"
     }
+    return task.title
   }
 
   /// 表示順（本人決定 2026-12-10）: 未完了を名前順で上に、完了済みは下。
   /// チェックした瞬間に下へ移動し、未完了に戻せば名前順の位置へ戻る。
+  /// 並べ替えのクロージャ内で self へ触ると排他アクセス違反になるため、
+  /// ラベルを先にローカルへ計算してから並べ替える。
   mutating func sortTasksForDisplay() {
-    tasks.sort { a, b in
-      if a.done != b.done { return !a.done }
-      return taskDisplayLabel(a).localizedStandardCompare(taskDisplayLabel(b)) == .orderedAscending
-    }
+    let labeled = tasks.map { (task: $0, label: Self.taskDisplayLabel($0)) }
+    tasks = labeled.sorted { a, b in
+      if a.task.done != b.task.done { return !a.task.done }
+      return a.label.localizedStandardCompare(b.label) == .orderedAscending
+    }.map { $0.task }
   }
 
   func sortedForDisplay() -> DashSnapshot {
