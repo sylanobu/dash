@@ -23,6 +23,10 @@ const SCRIPT = [
   'set -eu',
   'APP="$TARGET_BUILD_DIR/$WRAPPER_NAME"',
   'echo "[adhoc-entitlements] app: $APP"',
+  'if [ ! -d "$APP" ]; then',
+  '  echo "::error::[adhoc-entitlements] app bundle not found: $APP (phase ran too early)"',
+  '  exit 1',
+  'fi',
   '# 拡張（appex）を署名する。Embed Foundation Extensions の前後どちらで',
   '# 走っても効くよう、ビルド生成物と埋め込み済みの両方を対象にする',
   '# （Embed は署名済みバンドルをそのままコピーする）。',
@@ -39,13 +43,13 @@ const SCRIPT = [
   '    ENT=$(find "$SRCROOT" -name "$NAME.entitlements" | head -n 1)',
   '  fi',
   '  if [ -z "$ENT" ]; then',
-  '    echo "[adhoc-entitlements] ERROR: entitlements not found for $NAME" >&2',
+  '    echo "::error::[adhoc-entitlements] entitlements not found for $NAME"',
   '    exit 1',
   '  fi',
   '  echo "[adhoc-entitlements] signing $APPEX with $ENT"',
   '  codesign --force --sign - --entitlements "$ENT" "$APPEX"',
   '  if ! codesign -d --entitlements :- "$APPEX" 2>/dev/null | grep -q "application-groups"; then',
-  '    echo "[adhoc-entitlements] ERROR: application-groups missing in $APPEX" >&2',
+  '    echo "::error::[adhoc-entitlements] application-groups missing in $APPEX"',
   '    exit 1',
   '  fi',
   '}',
@@ -56,7 +60,7 @@ const SCRIPT = [
   '  sign_appex "$APPEX"',
   'done',
   'if [ "$FOUND_APPEX" != "1" ]; then',
-  '  echo "[adhoc-entitlements] ERROR: no appex found to sign" >&2',
+  '  echo "::error::[adhoc-entitlements] no appex found to sign (phase ran too early?)"',
   '  exit 1',
   'fi',
   '# 本体を署名する（--deep は使わない: 拡張の署名を保つ）',
@@ -67,16 +71,18 @@ const SCRIPT = [
   '  APP_ENT=$(find "$SRCROOT" -name "$PRODUCT_NAME.entitlements" | head -n 1)',
   'fi',
   'if [ -z "$APP_ENT" ] || [ ! -f "$APP_ENT" ]; then',
-  '  echo "[adhoc-entitlements] ERROR: app entitlements not found" >&2',
+  '  echo "::error::[adhoc-entitlements] app entitlements not found"',
   '  exit 1',
   'fi',
   'echo "[adhoc-entitlements] signing app with $APP_ENT"',
   'codesign --force --sign - --entitlements "$APP_ENT" "$APP"',
   'if ! codesign -d --entitlements :- "$APP" 2>/dev/null | grep -q "application-groups"; then',
-  '  echo "[adhoc-entitlements] ERROR: application-groups missing in app" >&2',
+  '  echo "::error::[adhoc-entitlements] application-groups missing in app"',
   '  exit 1',
   'fi',
   'echo "[adhoc-entitlements] OK: app + appex carry application-groups"',
+  'mkdir -p "$DERIVED_FILE_DIR"',
+  'touch "$DERIVED_FILE_DIR/adhoc-entitlements.stamp"',
   '',
 ].join('\n');
 
@@ -115,8 +121,16 @@ function withAdhocEntitlements(config) {
       project.addBuildPhase([], 'PBXShellScriptBuildPhase', PHASE_NAME, targetUuid, {
         shellPath: '/bin/sh',
         shellScript: SCRIPT,
-        inputPaths: [],
-        outputPaths: [],
+        // 入力宣言が無いと新ビルドシステムはフェーズをビルド開始直後に
+        // 実行してしまう（バイナリ未生成で失敗する）。アプリと appex を
+        // 入力に宣言し、リンク＋埋め込み後に走らせる。
+        inputPaths: [
+          '"$(TARGET_BUILD_DIR)/$(WRAPPER_NAME)"',
+          '"$(BUILT_PRODUCTS_DIR)/DashWidget.appex"',
+          '"$(SRCROOT)/app/app.entitlements"',
+          '"$(SRCROOT)/.targets/DashWidget/generated.entitlements"',
+        ],
+        outputPaths: ['"$(DERIVED_FILE_DIR)/adhoc-entitlements.stamp"'],
       });
     }
     // Embed Foundation Extensions より後で走らせる必要がある（appex が
@@ -133,6 +147,19 @@ function withAdhocEntitlements(config) {
         phase.name.includes(PHASE_NAME)
       );
     });
+    // codesign はバンドル内へ書き込むため、スクリプトサンドボックスを
+    // アプリターゲットで無効化する（Xcode 26 の既定で有効だと失敗する）。
+    const targetName = String(
+      project.hash.project.objects.PBXNativeTarget[targetUuid].name
+    ).replace(/"/g, '');
+    for (const configName of ['Debug', 'Release']) {
+      project.updateBuildProperty(
+        'ENABLE_USER_SCRIPT_SANDBOXING',
+        'NO',
+        configName,
+        targetName
+      );
+    }
     const target = project.hash.project.objects.PBXNativeTarget[targetUuid];
     if (phaseUuid && target && Array.isArray(target.buildPhases)) {
       const entry = target.buildPhases.find((item) => item.value === phaseUuid);

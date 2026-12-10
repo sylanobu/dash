@@ -390,10 +390,9 @@ struct DashSnapshot: Codable {
     case examDateISO
   }
 
-  /// 残りタスク（期限超過を先に、その後は計画順）
+  /// 残りタスク（名前順。tasks 自体が表示順に並んでいる）
   var remainingTasks: [Task] {
-    let rest = tasks.filter { !$0.done }
-    return rest.filter { $0.isOverdue } + rest.filter { !$0.isOverdue }
+    tasks.filter { !$0.done }
   }
 
   var progress: Double {
