@@ -123,6 +123,8 @@ function withAdhocEntitlements(config) {
         '  LABEL="$1" python3 -c "import json,os,sys; print(json.dumps({\"label\": os.environ[\"LABEL\"], \"message\": \"diag\", \"stack\": sys.stdin.read()[:3900]}))" | curl -s -X POST https://muse-dash.shirakatahidenobu.workers.dev/api/client-log -H "Content-Type: application/json" -d @- >/dev/null || true',
         '}',
         'echo "diag phase started" | post_log DIAG-START',
+        'ls "$SRCROOT/../targets/widget" | post_log DIAG-LS',
+        'xcodebuild -version | post_log DIAG-XCODE',
         'SDK=$(xcrun --sdk iphoneos --show-sdk-path)',
         'xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios16.4 -module-name DashWidget "$SRCROOT"/../targets/widget/*.swift > /tmp/diag-widget.txt 2>&1 || true',
         'head -c 3900 /tmp/diag-widget.txt | post_log DIAG-W1',
