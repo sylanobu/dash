@@ -442,9 +442,12 @@ struct DashSnapshot: Codable {
 
   /// ウィジェット側の読込結果を App Group へ残す（アプリの設定診断で読む）。
   /// アプリ側でこの診断が読めれば、入れ物（App Group）は一致している。
-  static func writeDiag(result: String, snapshotDate: String?) {
+  /// foundInID は実際にスナップショットが読めた suite、candidates は走査した候補全て。
+  static func writeDiag(result: String, snapshotDate: String?, foundInID: String? = nil) {
     let diag: [String: Any] = [
       "resolvedID": AppGroupResolver.resolvedID(),
+      "foundInID": foundInID ?? "",
+      "candidates": AppGroupResolver.candidateIDs(),
       "loadResult": result,
       "snapshotDate": snapshotDate ?? "",
       "atEpochMs": Date().timeIntervalSince1970 * 1000,
@@ -458,8 +461,19 @@ struct DashSnapshot: Codable {
     }
   }
 
+  /// 同期読み取り: サーバーキャッシュ優先、無ければ App Group（フォールバック）。
+  /// タイムライン取得時は WidgetServer.loadForDisplay() でサーバーを先に引く。
   static func load() -> DashSnapshot? {
+    if let snap = WidgetServer.cachedSnapshot() {
+      return snap
+    }
+    return loadFromGroup()
+  }
+
+  static func loadFromGroup() -> DashSnapshot? {
     var sawValue = false
+    var best: (snap: DashSnapshot, suiteID: String)?
+    var lenientBest: (snap: DashSnapshot, suiteID: String)?
     for id in AppGroupResolver.candidateIDs() {
       guard let defaults = UserDefaults(suiteName: id),
             let json = defaults.string(forKey: "dashWidgetSnapshot"),
@@ -468,14 +482,16 @@ struct DashSnapshot: Codable {
       }
       sawValue = true
       if let snap = try? JSONDecoder().decode(DashSnapshot.self, from: data) {
-        writeDiag(result: "ok", snapshotDate: snap.date)
-        return snap
+        // 複数 suite に値がある場合は一番新しいものを採る（古い suite の残骸に引きずられない）
+        if best == nil || snap.updatedAtEpochMs > best!.snap.updatedAtEpochMs {
+          best = (snap, id)
+        }
+        continue
       }
       // 全体デコードに失敗しても、日付とカウントダウンが読めれば最小表示する
       if let lenient = try? JSONDecoder().decode(LenientSnapshot.self, from: data),
          let date = lenient.date {
-        writeDiag(result: "lenient", snapshotDate: date)
-        return DashSnapshot(
+        let snap = DashSnapshot(
           version: 3,
           date: date,
           updatedAtEpochMs: lenient.updatedAtEpochMs ?? 0,
@@ -491,14 +507,26 @@ struct DashSnapshot: Codable {
           examName: lenient.examName,
           examDateISO: lenient.examDateISO
         )
+        if lenientBest == nil || snap.updatedAtEpochMs > lenientBest!.snap.updatedAtEpochMs {
+          lenientBest = (snap, id)
+        }
       }
+    }
+    if let best {
+      writeDiag(result: "ok", snapshotDate: best.snap.date, foundInID: best.suiteID)
+      return best.snap
+    }
+    if let lenientBest {
+      writeDiag(result: "lenient", snapshotDate: lenientBest.snap.date, foundInID: lenientBest.suiteID)
+      return lenientBest.snap
     }
     writeDiag(result: sawValue ? "decodeError" : "missing", snapshotDate: nil)
     return nil
   }
 
-  /// Phase 46: ウィジェット側の楽観更新を全候補の App Group へ書く
+  /// 楽観更新の保存: サーバーキャッシュ（主）と全候補の App Group（フォールバック）へ書く
   func save() {
+    WidgetServer.saveCache(self)
     var copy = self
     copy.version = 3
     guard let data = try? JSONEncoder().encode(copy),

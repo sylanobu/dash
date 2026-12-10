@@ -36,8 +36,12 @@ import {
 } from '../lib/morningNotify';
 import {
   BadgePermissionState,
+  WidgetServerStatus,
   ensureBadgePermission,
+  fetchWidgetServerStatus,
   getBadgePermissionState,
+  openWidgetPairing,
+  resetWidgetDevices,
   syncWidgetNow,
   widgetDiag,
 } from '../lib/widgetSync';
@@ -113,7 +117,6 @@ export default function SettingsScreen() {
   useEffect(() => {
     // カレンダー一覧の取得元（無ければ今週分を取りに行く）
     if (!calStore.data) ensureCalWeek(mondayOf(todayJst()));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const insets = useSafeAreaInsets();
   const bottomClearance = useTabBarClearance(30);
@@ -146,6 +149,20 @@ export default function SettingsScreen() {
   const widgetLifeOn = usePref('widgetLifeEvents');
   // ウィジェット診断（App Group の解決結果とスナップショットの読み戻し）
   const [diag, setDiag] = useState(() => widgetDiag());
+  // サーバー取得方式: サーバー側の連携状態（最終取得・ペアリング）
+  const [serverStatus, setServerStatus] = useState<WidgetServerStatus | null>(
+    null
+  );
+  const [serverStatusAtMs, setServerStatusAtMs] = useState(0);
+  const refreshServerStatus = () => {
+    void fetchWidgetServerStatus().then((s) => {
+      setServerStatus(s);
+      setServerStatusAtMs(Date.now());
+    });
+  };
+  useEffect(() => {
+    refreshServerStatus();
+  }, []);
   // Phase 46: バッジ許可の状態（iOS 設定でバッジだけオフ等を案内する）
   const [badgeState, setBadgeState] = useState<BadgePermissionState>('unavailable');
   const queue = useOfflineQueue();
@@ -616,18 +633,61 @@ export default function SettingsScreen() {
             {'\n'}リロード経路 {diag.write.reloadPresent ? 'あり' : 'なし'}
             （ネイティブ{diag.nativeModulePresent ? 'あり' : 'なし'} / ExtensionStorage
             {diag.extensionStoragePresent ? 'あり' : 'なし'}）
+            {diag.candidateStates.length > 0
+              ? `\n候補別 ${diag.candidateStates
+                  .map(
+                    (s) =>
+                      `…${s.id.slice(-12)}: スナップ${s.hasSnapshot ? '有' : '無'}・診断${s.hasWidgetDiag ? '有' : '無'}`
+                  )
+                  .join(' / ')}`
+              : ''}
             {'\n'}ウィジェット側{' '}
             {diag.widgetSide
-              ? `読込 ${diag.widgetSide.loadResult ?? '?'} / 日付 ${diag.widgetSide.snapshotDate ?? '?'} / …${(diag.widgetSide.resolvedID ?? '').slice(-12)}`
+              ? `読込 ${diag.widgetSide.loadResult ?? '?'} / 日付 ${diag.widgetSide.snapshotDate ?? '?'} / 読めた入れ物 …${(diag.widgetSide.foundInID || diag.widgetSide.resolvedID || '').slice(-12)}${diag.widgetSide.candidates ? ` / 候補 ${diag.widgetSide.candidates.map((id) => `…${id.slice(-12)}`).join(' / ')}` : ''}`
               : '診断なし（入れ物不一致か旧ビルド）'}
+          </Text>
+          <Text style={[styles.note, { marginTop: 10 }]}>
+            サーバー取得: {serverStatus
+              ? serverStatus.widgetConfigured
+                ? `連携デバイス ${serverStatus.devices.length}件` +
+                  (serverStatus.devices.length
+                    ? ` / 最終取得 ${new Date(Math.max(...serverStatus.devices.map((d) => d.lastSeenAt))).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}`
+                    : '（未連携。下の許可ボタンで受付を開いてください）') +
+                  (serverStatus.pairUntil > serverStatusAtMs
+                    ? ` / ペアリング受付中（あと${Math.max(1, Math.ceil((serverStatus.pairUntil - serverStatusAtMs) / 60000))}分）`
+                    : '') +
+                  (serverStatus.settingsUpdatedAt
+                    ? `\n試験リスト同期 ${new Date(serverStatus.settingsUpdatedAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}`
+                    : '')
+                : 'サーバー未設定'
+              : '確認中…'}
           </Text>
           <Pressable
             onPress={() => {
-              void syncWidgetNow().then(() => setDiag(widgetDiag()));
+              void syncWidgetNow().then(() => {
+                setDiag(widgetDiag());
+                refreshServerStatus();
+              });
             }}
             style={{ marginTop: 8 }}
           >
             <Text style={styles.note}>ウィジェットへ今すぐ書き込む</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              void openWidgetPairing().then(refreshServerStatus);
+            }}
+            style={{ marginTop: 8 }}
+          >
+            <Text style={styles.note}>ウィジェット連携を許可（10分）</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              void resetWidgetDevices().then(refreshServerStatus);
+            }}
+            style={{ marginTop: 8 }}
+          >
+            <Text style={styles.note}>ウィジェット連携をリセット</Text>
           </Pressable>
         </View>
 
@@ -686,7 +746,8 @@ export default function SettingsScreen() {
           {failedItems.length > 0 ? (
             <>
               <Text style={[styles.note, { marginTop: pendingItems.length ? 18 : 0 }]}>
-                送信に失敗した変更が {failedItems.length} 件あります。
+                送信に失敗した変更が {failedItems.length}{' '}
+                件あります。通信やサーバーの一時的な失敗は、アプリの再起動・復帰時に自動で再送します。
               </Text>
               {failedItems.map((i) => (
                 <View key={i.id} style={{ marginTop: 8 }}>

@@ -1,13 +1,16 @@
 import { Platform } from 'react-native';
-import { DashData, fetchData, getApiToken } from './api';
+import { DashData, fetchData, get, getApiToken, post } from './api';
 import { getCalData, refreshCalWeek, subscribeCalData } from './calStore';
 import { API_BASE } from './config';
 import { mondayOf, todayJst } from './date';
 import { scheduleDeadlineRefresh } from './deadlineNotify';
 import { pendingOpenRecord, runMutation } from './offlineQueue';
 import {
+  applyServerWidgetSettings,
   effectiveHiddenNames,
   examCountdown,
+  examList,
+  examListWasStored,
   hiddenCalendarsNow,
   prefEnabled,
   shownCalendarsNow,
@@ -434,6 +437,10 @@ async function writeSnapshot(): Promise<void> {
     );
     writeAuth();
     writeGroupValue(SNAPSHOT_KEY, JSON.stringify(snap));
+    // サーバー取得方式: ウィジェットはサーバーから読むため、設定と
+    // タイマー状態をサーバーへ寄せる（変更時のみ送信）
+    void syncWidgetServerSettings().catch(() => {});
+    void syncWidgetTimerState(snap).catch(() => {});
     verifySnapshotWrite(snap);
     lastWriteDiag = { ...lastWriteDiag, reloadPresent: reloadWidgets() };
     await syncBadge(snap);
@@ -644,6 +651,10 @@ export function initWidgetSync(): void {
  */
 export async function syncWidgetNow(): Promise<void> {
   if (Platform.OS !== 'ios') return;
+  // サーバー取得方式: 入れ直し直後はサーバーの設定を復元し、
+  // ウィジェットのペアリング受付を開く
+  await restoreWidgetServerSettingsOnce().catch(() => {});
+  await ensureWidgetPairing().catch(() => {});
   await flushWidgetActions().catch(() => 0);
   try {
     lastData = await fetchData();
@@ -667,15 +678,27 @@ export async function syncWidgetNow(): Promise<void> {
 /** ウィジェット側が App Group へ書く診断（次回 .ipa 以降。読めれば入れ物は一致している） */
 export interface WidgetSideDiag {
   resolvedID?: string;
+  /** 実際にスナップショットが読めた suite（ウィジェット側の記録） */
+  foundInID?: string;
+  /** ウィジェット側が走査した候補 suite 全て */
+  candidates?: string[];
   loadResult?: string;
   snapshotDate?: string;
   atEpochMs?: number;
+}
+
+/** 候補 suite ごとの中身の有無（設定診断用） */
+export interface WidgetCandidateState {
+  id: string;
+  hasSnapshot: boolean;
+  hasWidgetDiag: boolean;
 }
 
 /** 設定画面の診断表示用: App Group 候補・書き込み検証・ウィジェット側診断 */
 export function widgetDiag(): {
   groupId: string;
   candidates: string[];
+  candidateStates: WidgetCandidateState[];
   snapshotAt: number | null;
   snapshotDate: string | null;
   write: WidgetWriteDiag;
@@ -688,6 +711,27 @@ export function widgetDiag(): {
     groupId = liveActivityModule()?.getResolvedAppGroupID() ?? CODED_GROUP_ID;
   } catch {
     /* 解決できなければコード上の ID */
+  }
+  // 候補はネイティブの全走査リストを優先（旧ビルドでは JS 側の2候補に落とす）
+  let candidates = groupIDs();
+  const candidateStates: WidgetCandidateState[] = [];
+  try {
+    const la = liveActivityModule();
+    if (la && typeof la.getAppGroupCandidates === 'function') {
+      const native = la.getAppGroupCandidates();
+      if (native.length > 0) candidates = native;
+    }
+    if (la && typeof la.getAppGroupValueFrom === 'function') {
+      for (const id of candidates) {
+        candidateStates.push({
+          id,
+          hasSnapshot: la.getAppGroupValueFrom(id, SNAPSHOT_KEY) != null,
+          hasWidgetDiag: la.getAppGroupValueFrom(id, WIDGET_DIAG_KEY) != null,
+        });
+      }
+    }
+  } catch {
+    /* 候補別状態が取れなければ空のまま */
   }
   let snapshotAt: number | null = null;
   let snapshotDate: string | null = null;
@@ -704,14 +748,29 @@ export function widgetDiag(): {
   }
   let widgetSide: WidgetSideDiag | null = null;
   try {
-    const json = readGroupValue(WIDGET_DIAG_KEY);
-    if (json) widgetSide = JSON.parse(json) as WidgetSideDiag;
+    // 候補全てから診断を集め、一番新しいものを採る（古い suite の残骸に引きずられない）
+    const la = liveActivityModule();
+    if (la && typeof la.getAppGroupValueFrom === 'function') {
+      for (const id of candidates) {
+        const json = la.getAppGroupValueFrom(id, WIDGET_DIAG_KEY);
+        if (!json) continue;
+        const parsed = JSON.parse(json) as WidgetSideDiag;
+        if (!widgetSide || (parsed.atEpochMs ?? 0) > (widgetSide.atEpochMs ?? 0)) {
+          widgetSide = parsed;
+        }
+      }
+    }
+    if (!widgetSide) {
+      const json = readGroupValue(WIDGET_DIAG_KEY);
+      if (json) widgetSide = JSON.parse(json) as WidgetSideDiag;
+    }
   } catch {
     widgetSide = null;
   }
   return {
     groupId,
-    candidates: groupIDs(),
+    candidates,
+    candidateStates,
     snapshotAt,
     snapshotDate,
     write: lastWriteDiag,
@@ -737,6 +796,160 @@ export async function clearWidgetSnapshot(): Promise<void> {
     await syncLiveActivity(snap);
   } catch {
     /* noop */
+  }
+}
+
+/* ---------- サーバー取得方式（2026-12-10） ----------
+ * ウィジェットは Worker の /api/widget/snapshot から直接取得する。
+ * アプリは設定（試験リスト等）とタイマー状態をサーバーへ同期し、
+ * ウィジェット端末のペアリング受付を開く。App Group 経路は
+ * フォールバックとして併存する。 */
+
+export interface WidgetServerStatus {
+  widgetConfigured: boolean;
+  devices: { idSuffix: string; registeredAt: number; lastSeenAt: number }[];
+  pairUntil: number;
+  settingsUpdatedAt: number;
+  timerState: string;
+  timerUpdatedAt: number;
+}
+
+export async function fetchWidgetServerStatus(): Promise<WidgetServerStatus | null> {
+  try {
+    const r = await get('/api/widget/status');
+    if (!r || r.ok !== true) return null;
+    return {
+      widgetConfigured: r.widgetConfigured === true,
+      devices: Array.isArray(r.devices) ? r.devices : [],
+      pairUntil: Number(r.pairUntil) || 0,
+      settingsUpdatedAt: Number(r.settingsUpdatedAt) || 0,
+      timerState: String(r.timerState ?? 'idle'),
+      timerUpdatedAt: Number(r.timerUpdatedAt) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** ウィジェットのペアリング受付を10分開く（設定画面のボタン用） */
+export async function openWidgetPairing(): Promise<boolean> {
+  try {
+    const r = await post('/api/widget/pair', {});
+    return r?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 連携済みウィジェット端末を全て外す（設定画面のボタン用） */
+export async function resetWidgetDevices(): Promise<boolean> {
+  try {
+    const r = await post('/api/widget/devices/reset', {});
+    return r?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+let lastPairCheckAt = 0;
+
+/** 連携済み端末が居ない／長く見えていないときだけ受付を開く */
+async function ensureWidgetPairing(): Promise<void> {
+  const now = Date.now();
+  if (now - lastPairCheckAt < 10 * 60 * 1000) return;
+  lastPairCheckAt = now;
+  const st = await fetchWidgetServerStatus();
+  if (!st || !st.widgetConfigured) return;
+  const lastSeen = st.devices.reduce((m, d) => Math.max(m, d.lastSeenAt), 0);
+  if (st.devices.length === 0 || now - lastSeen > 2 * 60 * 60 * 1000) {
+    await openWidgetPairing();
+  }
+}
+
+let serverSettingsRestored = false;
+
+/** 入れ直し直後（端末に試験リストの保存が無い）だけサーバー設定を復元する */
+async function restoreWidgetServerSettingsOnce(): Promise<void> {
+  if (serverSettingsRestored) return;
+  serverSettingsRestored = true;
+  if (examListWasStored()) return;
+  try {
+    const r = await get('/api/widget/settings');
+    const s = r?.settings;
+    if (s && Number(s.updatedAt) > 0) {
+      applyServerWidgetSettings(s);
+    }
+  } catch {
+    /* 復元できなければ端末の既定のまま */
+  }
+}
+
+let lastSentSettingsJson = '';
+
+async function syncWidgetServerSettings(): Promise<void> {
+  const payload = {
+    examList: examList(),
+    showLifeEvents: prefEnabled('widgetLifeEvents'),
+    hiddenCalendars: hiddenCalendarsNow(),
+    badge: prefEnabled('badge'),
+    timerStartNotify: prefEnabled('timerStartNotify'),
+  };
+  const json = JSON.stringify(payload);
+  if (json === lastSentSettingsJson) return;
+  const r = await post('/api/widget/settings', payload);
+  if (r?.ok === true) lastSentSettingsJson = json;
+}
+
+let lastSentTimerJson = '';
+
+async function syncWidgetTimerState(snap: WidgetSnapshot): Promise<void> {
+  const t = snap.timer;
+  const session = getTimerSession();
+  const payload =
+    t.state === 'idle'
+      ? {
+          state: 'idle',
+          recordId: '',
+          taskId: '',
+          name: '',
+          materialId: '',
+          material: '',
+          subject: '',
+          segmentStartedAtEpochMs: 0,
+          accumulatedMs: 0,
+          pausedAtEpochMs: 0,
+        }
+      : {
+          state: t.state,
+          recordId: t.recordId ?? '',
+          taskId: t.taskId ?? '',
+          name: t.name ?? '',
+          materialId: t.materialId ?? '',
+          material: t.material ?? '',
+          subject: t.subject ?? '',
+          segmentStartedAtEpochMs: t.segmentStartedAtEpochMs ?? 0,
+          accumulatedMs: t.accumulatedMs ?? 0,
+          pausedAtEpochMs:
+            t.state === 'paused'
+              ? t.pausedAtEpochMs
+              : session?.pausedAtMs ?? 0,
+        };
+  const json = JSON.stringify(payload);
+  if (json === lastSentTimerJson) return;
+  const r = await post('/api/widget/timer-state', {
+    ...payload,
+    updatedAtEpochMs: Date.now(),
+  });
+  if (r?.ok === true) lastSentTimerJson = json;
+}
+
+/** ウィジェットの課題追加要求（サーバー経由）を1回だけ消費する */
+export async function consumeOpenAddTaskRequestServer(): Promise<boolean> {
+  try {
+    const r = await post('/api/widget/open-add/consume', {});
+    return r?.requested === true;
+  } catch {
+    return false;
   }
 }
 

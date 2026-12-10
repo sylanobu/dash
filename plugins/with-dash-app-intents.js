@@ -13,6 +13,7 @@ const { withDangerousMod, withXcodeProject } = require('@expo/config-plugins');
 const GROUP = 'DashAppIntents';
 const FILES = [
   'AppGroupResolver.swift',
+  'WidgetServer.swift',
   'SnapshotModels.swift',
   'TimerActivityAttributes.swift',
   'WidgetActionStore.swift',

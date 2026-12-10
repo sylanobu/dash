@@ -27,17 +27,21 @@ struct DashProvider: TimelineProvider {
   }
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<DashEntry>) -> Void) {
-    let now = Date()
-    let snap = DashSnapshot.load()
-    let midnight = DashSnapshot.nextMidnightJst(after: now)
-    // 深夜0時のエントリで日付切替（古い表示への遷移）を効かせる
-    let entries = [
-      DashEntry(date: now, snapshot: snap),
-      DashEntry(date: midnight, snapshot: snap),
-    ]
-    // アプリ側のリロードが届かなくても30分で取り直せるよう、ポリシーは短くする
-    // （深夜0時のエントリで日付切替は維持）
-    completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(1800))))
+    Task {
+      // サーバー取得方式: 保留キューを流してからサーバー最新を引く
+      await WidgetActionStore.flushQueue()
+      let snap = await WidgetServer.loadForDisplay()
+      let now = Date()
+      let midnight = DashSnapshot.nextMidnightJst(after: now)
+      // 深夜0時のエントリで日付切替（古い表示への遷移）を効かせる
+      let entries = [
+        DashEntry(date: now, snapshot: snap),
+        DashEntry(date: midnight, snapshot: snap),
+      ]
+      // アプリ側のリロードが届かなくても30分で取り直せるよう、ポリシーは短くする
+      // （深夜0時のエントリで日付切替は維持）
+      completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(1800))))
+    }
   }
 }
 

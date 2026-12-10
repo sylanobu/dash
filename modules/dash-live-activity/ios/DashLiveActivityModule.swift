@@ -26,6 +26,16 @@ public class DashLiveActivityModule: Module {
       return nil
     }
 
+    // 設定診断用: 候補 suite の一覧と、suite 指定での読み取り。
+    // どの入れ物にスナップショット／ウィジェット診断があるかを候補別に確かめる。
+    Function("getAppGroupCandidates") { () -> [String] in
+      AppGroupResolver.candidateIDs()
+    }
+
+    Function("getAppGroupValueFrom") { (suite: String, key: String) -> String? in
+      UserDefaults(suiteName: suite)?.string(forKey: key)
+    }
+
     Function("setAppGroupValue") { (key: String, value: String) in
       for id in AppGroupResolver.candidateIDs() {
         UserDefaults(suiteName: id)?.set(value, forKey: key)

@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-  <dict>
-    <key>NSExtension</key>
-    <dict>
-      <key>NSExtensionPointIdentifier</key>
-      <string>com.apple.widgetkit-extension</string>
-    </dict>
-  </dict>
+<dict>
+	<key>DashWidgetApiBase</key>
+	<string>https://muse-dash.shirakatahidenobu.workers.dev</string>
+	<key>DashWidgetToken</key>
+	<string>7193ef7306924c5d3d099f2c5837cdda13121b3f5e59499693f70b288d23a27f</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.widgetkit-extension</string>
+	</dict>
+</dict>
 </plist>

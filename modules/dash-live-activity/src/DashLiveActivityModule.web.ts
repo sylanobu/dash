@@ -8,6 +8,12 @@ class DashLiveActivityModule extends NativeModule {
   getAppGroupValue(): string | null {
     return null;
   }
+  getAppGroupCandidates(): string[] {
+    return ['group.work.shirakatahidenobu.musedash'];
+  }
+  getAppGroupValueFrom(): string | null {
+    return null;
+  }
   setAppGroupValue(): void {}
   removeAppGroupValue(): void {}
   areLiveActivitiesEnabled(): boolean {

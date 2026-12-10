@@ -113,6 +113,13 @@ function newExamId(): string {
     .slice(2, 6)}`;
 }
 
+// サーバー取得方式: 端末に試験リストが保存されていたか（入れ直し時の
+// サーバー復元判定に使う。保存が無ければ新規インストールとみなす）
+let examListLoadedFromStorage = false;
+export function examListWasStored(): boolean {
+  return examListLoadedFromStorage;
+}
+
 function defaultExamItem(): ExamItem {
   return { id: newExamId(), name: DEFAULT_EXAM_NAME, date: DEFAULT_EXAM_DATE };
 }
@@ -239,6 +246,41 @@ export function removeExam(id: string): void {
 export function setExamCountdown(name: string, date: string): void {
   updateExam(nearestExamItem().id, { name, date });
 }
+
+/** サーバー取得方式: サーバー保存のウィジェット設定を端末へ復元する
+ * （入れ直し直後など、端末に保存が無い場合のみ呼ぶ） */
+export function applyServerWidgetSettings(s: {
+  examList?: unknown;
+  showLifeEvents?: unknown;
+  hiddenCalendars?: unknown;
+  badge?: unknown;
+  timerStartNotify?: unknown;
+}): void {
+  if (Array.isArray(s.examList)) {
+    const items = s.examList
+      .map(normalizeExamItem)
+      .filter((x): x is ExamItem => x !== null);
+    if (items.length) {
+      examListState = sortExams(items);
+      examListLoadedFromStorage = true;
+      writeExamList();
+    }
+  }
+  if (typeof s.showLifeEvents === 'boolean') {
+    setPref('widgetLifeEvents', s.showLifeEvents);
+  }
+  if (typeof s.badge === 'boolean') setPref('badge', s.badge);
+  if (typeof s.timerStartNotify === 'boolean') {
+    setPref('timerStartNotify', s.timerStartNotify);
+  }
+  if (Array.isArray(s.hiddenCalendars)) {
+    hiddenCals = s.hiddenCalendars.filter(
+      (x): x is string => typeof x === 'string'
+    );
+    writeNameList(HIDDEN_CALS_KEY, hiddenCals);
+  }
+  notify();
+}
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -283,7 +325,10 @@ export async function loadPrefs(): Promise<void> {
           const norm = parsed
             .map(normalizeExamItem)
             .filter((x): x is ExamItem => x !== null);
-          if (norm.length) items = norm;
+          if (norm.length) {
+            items = norm;
+            examListLoadedFromStorage = true;
+          }
         }
       } catch {
         /* 旧単一設定からの移行へ */

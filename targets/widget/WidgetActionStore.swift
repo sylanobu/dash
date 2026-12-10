@@ -43,16 +43,8 @@ struct WidgetPendingAction: Codable {
   var createdAtEpochMs: Double
 }
 
-private struct WidgetAuth: Codable {
-  var token: String
-  var apiBase: String
-  var badge: Bool?
-  var timerStartNotify: Bool?
-}
-
 enum WidgetActionStore {
   private static let pendingKey = "dashWidgetPendingActions"
-  private static let authKey = "dashWidgetAuth"
   private static let openAddKey = "dashOpenAddTask"
   private static let lock = NSLock()
 
@@ -68,6 +60,8 @@ enum WidgetActionStore {
   }
 
   static func toggle(taskId: String, done: Bool) async {
+    await flushQueue()
+    await refreshFromServer()
     guard !taskId.isEmpty else { return }
     var action: WidgetPendingAction?
     var remaining = 0
@@ -93,13 +87,12 @@ enum WidgetActionStore {
     guard let action else { return }
     reloadAll()
     updateBadge(remaining)
-    let (status, _) = await post(path: "/api/toggle", body: ["id": taskId, "done": done])
-    if status == 200 {
-      removeAction(action.actionId)
-    }
+    await sendAction(action)
   }
 
   static func startTimer(taskId: String?) async {
+    await flushQueue()
+    await refreshFromServer()
     // 一時停止中は、同じタスク（または指定なし）なら再開として扱う
     if let snap = DashSnapshot.load(), snap.timer.state == "paused" {
       if taskId == nil || taskId?.isEmpty == true || taskId == snap.timer.taskId {
@@ -167,31 +160,16 @@ enum WidgetActionStore {
     guard let action, let startedSnap else { return }
     reloadAll()
     await onTimerStarted(startedSnap)
-    var body: [String: Any] = ["name": taskTitle]
-    if let taskMaterialId {
-      body["materialId"] = taskMaterialId
-    } else if let taskSubject, !taskSubject.isEmpty {
-      body["subject"] = taskSubject
-    }
-    let (status, json) = await post(path: "/api/record/start", body: body)
-    if status == 200, let realId = json?["id"] as? String {
-      lock.lock()
-      if var snap = DashSnapshot.load(), snap.timer.recordId == action.tempId {
-        snap.timer.recordId = realId
-        snap.updatedAtEpochMs = nowMs()
-        snap.save()
-      }
-      removeActionLocked(action.actionId)
-      lock.unlock()
-      reloadAll()
-    } else if status == 409 {
-      // サーバー側で別の記録が計測中。アプリ再同期で真値へ寄せるため落とす
-      removeAction(action.actionId)
-    }
+    _ = taskTitle
+    _ = taskMaterialId
+    _ = taskSubject
+    await sendAction(action)
   }
 
   /// 一時停止: 現在区間の記録を閉じ、経過を凍結する（セグメントモデル）
   static func pauseTimer() async {
+    await flushQueue()
+    await refreshFromServer()
     var action: WidgetPendingAction?
     var pausedSnap: DashSnapshot?
     var recordId: String?
@@ -213,6 +191,11 @@ enum WidgetActionStore {
         let a = WidgetPendingAction(
           actionId: UUID().uuidString,
           kind: "timerPause",
+          taskId: snap.timer.taskId,
+          name: snap.timer.name ?? snap.timer.displayName,
+          materialId: snap.timer.materialId,
+          material: snap.timer.material,
+          subject: snap.timer.subject,
           recordId: recordId,
           stoppedAtEpochMs: now,
           accumulatedMs: accumulated,
@@ -229,15 +212,14 @@ enum WidgetActionStore {
     guard let pausedSnap else { return }
     reloadAll()
     await onTimerPaused(pausedSnap)
-    guard let action, let recordId, !recordId.hasPrefix("temp-") else { return }
-    let (status, _) = await post(path: "/api/record/stop", body: ["id": recordId])
-    if status == 200 {
-      removeAction(action.actionId)
-    }
+    guard let action else { return }
+    await sendAction(action)
   }
 
   /// 再開: 新しい記録区間を始める（区間合計を引き継ぐ）
   static func resumeTimer() async {
+    await flushQueue()
+    await refreshFromServer()
     var action: WidgetPendingAction?
     var resumedSnap: DashSnapshot?
     var name = ""
@@ -284,29 +266,17 @@ enum WidgetActionStore {
     guard let action, let resumedSnap else { return }
     reloadAll()
     await onTimerResumed(resumedSnap)
-    var body: [String: Any] = ["name": name]
-    if let materialId {
-      body["materialId"] = materialId
-    } else if let subject, !subject.isEmpty {
-      body["subject"] = subject
-    }
-    let (status, json) = await post(path: "/api/record/start", body: body)
-    if status == 200, let realId = json?["id"] as? String {
-      lock.lock()
-      if var snap = DashSnapshot.load(), snap.timer.recordId == action.tempId {
-        snap.timer.recordId = realId
-        snap.updatedAtEpochMs = nowMs()
-        snap.save()
-      }
-      removeActionLocked(action.actionId)
-      lock.unlock()
-      reloadAll()
-    }
-    // 409 のときは保留に残す: 一時停止の停止送信が未達で旧区間が
-    // 開いたままの可能性があるため、アプリ側で停止→開始の順に流す
+    _ = name
+    _ = materialId
+    _ = subject
+    // 409 のときは保留に残す（sendAction 側で判定）: 一時停止の停止送信が
+    // 未達で旧区間が開いたままの可能性があるため、順序を保って再送する
+    await sendAction(action)
   }
 
   static func stopTimer() async {
+    await flushQueue()
+    await refreshFromServer()
     var action: WidgetPendingAction?
     var recordId: String?
     var wasPaused = false
@@ -339,12 +309,11 @@ enum WidgetActionStore {
     lock.unlock()
     reloadAll()
     await onTimerStopped()
-    // 一時停止中の終了は記録操作なし（区間は一時停止時に閉じ済み）
-    guard let action, let recordId, !wasPaused, !recordId.hasPrefix("temp-") else { return }
-    let (status, _) = await post(path: "/api/record/stop", body: ["id": recordId])
-    if status == 200 {
-      removeAction(action.actionId)
-    }
+    // 一時停止中の終了もサーバーへ送る（区間は閉じ済みだがタイマー状態を idle へ寄せる）
+    guard let action else { return }
+    _ = recordId
+    _ = wasPaused
+    await sendAction(action)
   }
 
   static func completeCurrentTask() async {
@@ -370,29 +339,17 @@ enum WidgetActionStore {
     lock.lock()
     appendAction(action)
     lock.unlock()
-    var body: [String: Any] = ["title": trimmed, "due": dueDate ?? "", "date": ""]
-    body["est"] = (estMinutes ?? 0) > 0 ? String(estMinutes ?? 0) : ""
-    let (status, _) = await post(path: "/api/kadai/add", body: body)
-    if status == 200 {
-      removeAction(action.actionId)
-      return true
-    }
-    return false
+    let status = await sendAction(action)
+    return status == 200
   }
 
   /// 今日の残りタスクの要約（ショートカットの応答用）
   static func todayTasksSummary() async -> String {
-    if let snap = DashSnapshot.load(), !snap.isStale(on: Date()) {
-      return summaryText(total: snap.tasks.count, remaining: snap.remainingTasks.map(\.title))
-    }
-    let (status, json) = await get(path: "/api/data")
-    guard status == 200, let tasks = json?["todayTasks"] as? [[String: Any]] else {
+    await flushQueue()
+    guard let snap = await WidgetServer.loadForDisplay() else {
       return "今日のタスクを取得できませんでした"
     }
-    let remaining = tasks
-      .filter { ($0["done"] as? Bool) != true }
-      .compactMap { $0["title"] as? String }
-    return summaryText(total: tasks.count, remaining: remaining)
+    return summaryText(total: snap.tasks.count, remaining: snap.remainingTasks.map(\.title))
   }
 
   private static func summaryText(total: Int, remaining: [String]) -> String {
@@ -411,6 +368,12 @@ enum WidgetActionStore {
     let value = String(Int(nowMs()))
     for id in AppGroupResolver.candidateIDs() {
       UserDefaults(suiteName: id)?.set(value, forKey: openAddKey)
+    }
+    Task {
+      _ = await WidgetServer.postAction([
+        "kind": "openAdd",
+        "actionId": UUID().uuidString,
+      ])
     }
   }
 
@@ -438,7 +401,7 @@ enum WidgetActionStore {
   }
 
   private static func updateBadge(_ remaining: Int) {
-    guard loadAuth()?.badge != false else { return }
+    guard WidgetServer.badgeEnabled else { return }
     let center = UNUserNotificationCenter.current()
     center.getNotificationSettings { settings in
       guard settings.badgeSetting == .enabled else { return }
@@ -446,44 +409,27 @@ enum WidgetActionStore {
     }
   }
 
-  private static func loadAuth() -> WidgetAuth? {
-    for id in AppGroupResolver.candidateIDs() {
-      guard let json = UserDefaults(suiteName: id)?.string(forKey: authKey),
-            let data = json.data(using: .utf8),
-            let auth = try? JSONDecoder().decode(WidgetAuth.self, from: data) else {
-        continue
-      }
-      return auth
-    }
-    return nil
-  }
+  // MARK: - 保留キュー（自コンテナ）とサーバー送信
 
   private static func loadQueue() -> [WidgetPendingAction] {
-    for id in AppGroupResolver.candidateIDs() {
-      guard let json = UserDefaults(suiteName: id)?.string(forKey: pendingKey),
-            let data = json.data(using: .utf8),
-            let actions = try? JSONDecoder().decode([WidgetPendingAction].self, from: data) else {
-        continue
-      }
-      return actions
+    guard let json = UserDefaults.standard.string(forKey: pendingKey),
+          let data = json.data(using: .utf8),
+          let actions = try? JSONDecoder().decode([WidgetPendingAction].self, from: data) else {
+      return []
     }
-    return []
+    return actions
   }
 
   private static func saveQueue(_ actions: [WidgetPendingAction]) {
     if actions.isEmpty {
-      for id in AppGroupResolver.candidateIDs() {
-        UserDefaults(suiteName: id)?.removeObject(forKey: pendingKey)
-      }
+      UserDefaults.standard.removeObject(forKey: pendingKey)
       return
     }
     guard let data = try? JSONEncoder().encode(actions),
           let json = String(data: data, encoding: .utf8) else {
       return
     }
-    for id in AppGroupResolver.candidateIDs() {
-      UserDefaults(suiteName: id)?.set(json, forKey: pendingKey)
-    }
+    UserDefaults.standard.set(json, forKey: pendingKey)
   }
 
   /// lock 保持中に呼ぶこと
@@ -504,46 +450,93 @@ enum WidgetActionStore {
     lock.unlock()
   }
 
-  /// API へ GET する。戻り値は (HTTP ステータス, JSON)。失敗時は (0, nil)
-  private static func get(path: String) async -> (Int, [String: Any]?) {
-    guard let auth = loadAuth(),
-          let url = URL(string: auth.apiBase + path) else {
-      return (0, nil)
+  /// 保留アクションをサーバー送信用の body へ変換する
+  private static func actionBody(_ a: WidgetPendingAction) -> [String: Any] {
+    var body: [String: Any] = ["kind": a.kind, "actionId": a.actionId]
+    switch a.kind {
+    case "toggle":
+      body["id"] = a.taskId ?? ""
+      body["done"] = a.done ?? true
+    case "timerStart", "timerResume":
+      body["taskId"] = a.taskId ?? ""
+      body["name"] = a.name ?? "学習"
+      if let materialId = a.materialId { body["materialId"] = materialId }
+      body["material"] = a.material ?? ""
+      body["subject"] = a.subject ?? ""
+      body["startedAtEpochMs"] = a.startedAtEpochMs ?? a.createdAtEpochMs
+      body["accumulatedMs"] = a.accumulatedMs ?? 0
+    case "timerPause":
+      body["recordId"] = a.recordId ?? ""
+      body["taskId"] = a.taskId ?? ""
+      body["name"] = a.name ?? "学習"
+      if let materialId = a.materialId { body["materialId"] = materialId }
+      body["material"] = a.material ?? ""
+      body["subject"] = a.subject ?? ""
+      body["stoppedAtEpochMs"] = a.stoppedAtEpochMs ?? a.createdAtEpochMs
+      body["accumulatedMs"] = a.accumulatedMs ?? 0
+      body["segmentStartedAtEpochMs"] = a.segmentStartedAtEpochMs ?? 0
+    case "timerStop":
+      body["recordId"] = a.recordId ?? ""
+      body["stoppedAtEpochMs"] = a.stoppedAtEpochMs ?? a.createdAtEpochMs
+      body["paused"] = a.paused ?? false
+    case "addTask":
+      body["title"] = a.title ?? ""
+      body["due"] = a.dueDate ?? ""
+      body["date"] = ""
+      body["est"] = a.estMinutes ?? 0
+    default:
+      break
     }
-    var request = URLRequest(url: url)
-    request.httpMethod = "GET"
-    request.timeoutInterval = 8
-    request.setValue("Bearer \(auth.token)", forHTTPHeaderField: "Authorization")
-    do {
-      let (responseData, response) = try await URLSession.shared.data(for: request)
-      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-      let json = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
-      return (status, json)
-    } catch {
-      return (0, nil)
+    return body
+  }
+
+  /// 1件送信する。200 でキューから外し、タイマー開始系は実 recordId を採用する。
+  /// timerStart の 409（別記録が計測中）は落とし、timerResume の 409 は残す。
+  /// 戻り値は HTTP ステータス（送信できなければ 0）。
+  @discardableResult
+  static func sendAction(_ action: WidgetPendingAction) async -> Int {
+    let (status, json) = await WidgetServer.postAction(actionBody(action))
+    if status == 200 {
+      if (action.kind == "timerStart" || action.kind == "timerResume"),
+         let realId = json?["recordId"] as? String, let tempId = action.tempId {
+        lock.lock()
+        if var snap = DashSnapshot.load(), snap.timer.recordId == tempId {
+          snap.timer.recordId = realId
+          snap.updatedAtEpochMs = nowMs()
+          snap.save()
+        }
+        // 後続の保留アクション（一時停止・終了）が temp ID を指していたら実IDへ寄せる
+        var queue = loadQueue().filter { $0.actionId != action.actionId }
+        for i in queue.indices where queue[i].recordId == tempId {
+          queue[i].recordId = realId
+        }
+        saveQueue(queue)
+        lock.unlock()
+        reloadAll()
+      } else {
+        removeAction(action.actionId)
+      }
+    } else if status == 409 && action.kind == "timerStart" {
+      // サーバー側で別の記録が計測中。次回取得で真値へ寄せるため落とす
+      removeAction(action.actionId)
+    }
+    return status
+  }
+
+  /// 保留キューを順序どおりに流す。失敗したらそこで止める（順序維持）。
+  /// 操作前にサーバー最新へ寄せる（古いキャッシュでの操作を防ぐ）
+  private static func refreshFromServer() async {
+    _ = await WidgetServer.refresh()
+  }
+
+  static func flushQueue() async {
+    let queue = loadQueue()
+    for action in queue {
+      let status = await sendAction(action)
+      if status == 200 { continue }
+      if status == 409 && action.kind == "timerStart" { continue }
+      break
     }
   }
 
-  /// API へ POST する。戻り値は (HTTP ステータス, JSON)。失敗時は (0, nil)
-  private static func post(path: String, body: [String: Any]) async -> (Int, [String: Any]?) {
-    guard let auth = loadAuth(),
-          let url = URL(string: auth.apiBase + path),
-          let data = try? JSONSerialization.data(withJSONObject: body) else {
-      return (0, nil)
-    }
-    var request = URLRequest(url: url)
-    request.httpMethod = "POST"
-    request.timeoutInterval = 8
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.setValue("Bearer \(auth.token)", forHTTPHeaderField: "Authorization")
-    request.httpBody = data
-    do {
-      let (responseData, response) = try await URLSession.shared.data(for: request)
-      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-      let json = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
-      return (status, json)
-    } catch {
-      return (0, nil)
-    }
-  }
 }

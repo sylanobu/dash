@@ -26,9 +26,11 @@ struct ScheduleProvider: TimelineProvider {
   }
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<ScheduleEntry>) -> Void) {
-    let now = Date()
-    let snap = DashSnapshot.load()
-    let midnight = DashSnapshot.nextMidnightJst(after: now)
+    Task {
+      await WidgetActionStore.flushQueue()
+      let snap = await WidgetServer.loadForDisplay()
+      let now = Date()
+      let midnight = DashSnapshot.nextMidnightJst(after: now)
     var dates: [Date] = [now]
     if let snap {
       // 予定の開始・終了境界で切り替え、アプリを開かなくても繰り上がる
@@ -41,10 +43,11 @@ struct ScheduleProvider: TimelineProvider {
         }
       }
     }
-    dates.append(midnight)
-    let entries = dates.sorted().prefix(32).map { ScheduleEntry(date: $0, snapshot: snap) }
-    // アプリ側のリロードが届かなくても30分で取り直せるよう、ポリシーは短くする
-    completion(Timeline(entries: Array(entries), policy: .after(now.addingTimeInterval(1800))))
+      dates.append(midnight)
+      let entries = dates.sorted().prefix(32).map { ScheduleEntry(date: $0, snapshot: snap) }
+      // アプリ側のリロードが届かなくても30分で取り直せるよう、ポリシーは短くする
+      completion(Timeline(entries: Array(entries), policy: .after(now.addingTimeInterval(1800))))
+    }
   }
 }
 

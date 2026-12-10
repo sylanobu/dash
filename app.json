@@ -33,7 +33,9 @@
         "UIBackgroundModes": [
           "fetch",
           "processing"
-        ]
+        ],
+        "DashWidgetToken": "7193ef7306924c5d3d099f2c5837cdda13121b3f5e59499693f70b288d23a27f",
+        "DashWidgetApiBase": "https://muse-dash.shirakatahidenobu.workers.dev"
       },
       "icon": {
         "light": "./assets/icon.png",

@@ -16,13 +16,18 @@ import {
   ensureDeadlineNotifyPermissionOnce,
   refreshDeadlineNotifications,
 } from '../lib/deadlineNotify';
-import { getQueueItems, loadQueue, pendingOpenRecord } from '../lib/offlineQueue';
+import {
+  loadQueue,
+  pendingOpenRecord,
+  prepareAutoRetry,
+} from '../lib/offlineQueue';
 import { loadCalendarVisibility, loadPrefs } from '../lib/prefs';
-import { flushOfflineQueue } from '../lib/resync';
+import { flushOfflineQueue, requestResync } from '../lib/resync';
 import { C } from '../lib/theme';
 import { loadTimerSession } from '../lib/timerStore';
 import {
   consumeOpenAddTaskRequest,
+  consumeOpenAddTaskRequestServer,
   initWidgetSync,
   syncWidgetNow,
 } from '../lib/widgetSync';
@@ -59,16 +64,27 @@ function Gate() {
       // Phase 45: ウィジェット／バッジ／Live Activity を最新化する
       await syncWidgetNow();
       // Phase 46: コントロールセンターの「課題追加」から開かれたら追加フォームへ
-      if (consumeOpenAddTaskRequest()) {
+      if (
+        consumeOpenAddTaskRequest() ||
+        (await consumeOpenAddTaskRequestServer())
+      ) {
         router.navigate({
           pathname: '/(tabs)/kadai',
           params: { add: '1' },
         });
       }
     })();
+    // 受信側: フォアグラウンド復帰時は手動再読み込みなしで最新化する。
+    // 短時間の出入りで取得を繰り返さないよう 30 秒に1回まで
+    let lastForegroundResyncAt = 0;
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
-        void flushOfflineQueue();
+        if (prepareAutoRetry(true)) void flushOfflineQueue();
+        const now = Date.now();
+        if (now - lastForegroundResyncAt >= 30000) {
+          lastForegroundResyncAt = now;
+          void requestResync('all').catch(() => {});
+        }
         void refreshMorningNotification();
         void refreshDeadlineNotifications();
         syncBackgroundCheckSettings();
@@ -78,14 +94,24 @@ function Gate() {
             pathname: '/(tabs)/kadai',
             params: { add: '1' },
           });
+        } else {
+          // サーバー取得方式: ウィジェットの課題追加要求はサーバー経由でも届く
+          void consumeOpenAddTaskRequestServer().then((requested) => {
+            if (requested) {
+              router.navigate({
+                pathname: '/(tabs)/kadai',
+                params: { add: '1' },
+              });
+            }
+          });
         }
       }
     });
+    // 送信側: 未送信が残っている間、間隔を空けて自動送信する
+    // （失敗として確定した分も、直る見込みのあるものは自動で戻す）
     const timer = setInterval(() => {
-      if (getQueueItems().some((i) => i.status === 'pending')) {
-        void flushOfflineQueue();
-      }
-    }, 60000);
+      if (prepareAutoRetry()) void flushOfflineQueue();
+    }, 15000);
     return () => {
       sub.remove();
       clearInterval(timer);

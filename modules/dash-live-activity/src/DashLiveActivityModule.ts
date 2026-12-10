@@ -5,6 +5,9 @@ declare class DashLiveActivityModule extends NativeModule {
   getResolvedAppGroupID(): string;
   /** Phase 46: App Group UserDefaults の読み書き（認証共有・保留アクション用） */
   getAppGroupValue(key: string): string | null;
+  /** 設定診断用: 候補 suite 一覧と suite 指定読み取り（旧ビルドでは未搭載） */
+  getAppGroupCandidates(): string[];
+  getAppGroupValueFrom(suite: string, key: string): string | null;
   setAppGroupValue(key: string, value: string): void;
   removeAppGroupValue(key: string): void;
   /** スナップショット書き込み後のタイムライン再読込（次回 .ipa 以降） */
