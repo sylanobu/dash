@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { C, FONT } from '../lib/theme';
+import { reportClientError } from '../lib/api';
 
 /**
  * 防御用のエラーバウンダリ（Phase 8）: 時間割のジェスチャ周りなどで
@@ -20,6 +21,8 @@ export class ErrorBoundary extends React.Component<
   componentDidCatch(error: Error) {
     // 診断用にコンソールへ残す（画面には出さない）
     console.error('[ErrorBoundary]', this.props.label ?? '', error);
+    // 実機でしか出ない例外を特定できるよう Worker へ送る（失敗しても無視）
+    reportClientError(this.props.label ?? '', error);
   }
 
   render() {

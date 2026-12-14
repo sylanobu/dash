@@ -1,4 +1,9 @@
-import type { DashData, MonthResponse } from './api';
+import type {
+  DashData,
+  MockExamsResponse,
+  MonthResponse,
+  StatsResponse,
+} from './api';
 import { fmtDateMd, fmtTime, isoJstFromEpochMs } from './date';
 
 /**
@@ -13,6 +18,8 @@ import { fmtDateMd, fmtTime, isoJstFromEpochMs } from './date';
 
 export const DATA_CACHE_KEY = 'dash_data_cache_v1';
 export const MONTH_CACHE_PREFIX = 'dash_month_cache_v1:';
+export const STATS_CACHE_KEY = 'dash_stats_cache_v1';
+export const MOCK_EXAMS_CACHE_KEY = 'dash_mock_exams_cache_v1';
 
 export function monthCacheKey(ym: string): string {
   return `${MONTH_CACHE_PREFIX}${ym}`;
@@ -66,6 +73,39 @@ export function isMonthResponse(
   return isTaskArray(v.tasks) && isTaskArray(v.kadai);
 }
 
+/** キャッシュとして使える /api/stats の形か（Phase 52: 統計の即時表示用） */
+export function isStatsResponse(v: unknown): v is StatsResponse {
+  if (!isRecord(v)) return false;
+  if (typeof v.today !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v.today)) {
+    return false;
+  }
+  if (!Array.isArray(v.days) || !Array.isArray(v.recent)) return false;
+  return v.days.every(
+    (d) =>
+      isRecord(d) &&
+      typeof d.date === 'string' &&
+      typeof d.total === 'number' &&
+      typeof d.count === 'number' &&
+      isRecord(d.by)
+  );
+}
+
+/** キャッシュとして使える /api/mock-exams の形か（模試カルテの即時表示用） */
+export function isMockExamsResponse(v: unknown): v is MockExamsResponse {
+  if (!isRecord(v) || !Array.isArray(v.items)) return false;
+  return v.items.every(
+    (i) =>
+      isRecord(i) &&
+      typeof i.id === 'string' &&
+      typeof i.exam === 'string' &&
+      typeof i.date === 'string' &&
+      typeof i.subject === 'string' &&
+      typeof i.question === 'string' &&
+      typeof i.max === 'number' &&
+      typeof i.score === 'number'
+  );
+}
+
 /** 保存文字列を封筒として読む。壊れていれば null（キャッシュ無し扱い） */
 export function parseCacheEnvelope<T>(
   raw: string | null | undefined,
@@ -106,13 +146,52 @@ export function resolveFetch<T>(
   return { kind: 'error', error: result.error };
 }
 
-/** オフライン表示の案内文（キャッシュの取得時刻つき） */
-export function offlineNoticeText(cachedAt: number, today: string): string {
+/** キャッシュ表示の理由（api.ts の FetchFailure と同じ形） */
+export interface CacheFailure {
+  kind: 'network' | 'server';
+  detail?: string;
+}
+
+function cachedWhenText(cachedAt: number, today: string): string {
   const iso = isoJstFromEpochMs(cachedAt);
   const date = iso.slice(0, 10);
-  const when =
-    date === today
-      ? `${fmtTime(iso)}時点`
-      : `${fmtDateMd(date)} ${fmtTime(iso)}時点`;
-  return `オフラインのため前回のデータを表示しています（${when}）`;
+  return date === today
+    ? `${fmtTime(iso)}時点`
+    : `${fmtDateMd(date)} ${fmtTime(iso)}時点`;
+}
+
+/**
+ * キャッシュ表示中の案内文（取得時刻つき）。
+ * 「オフライン」と断定するのは本当に通信できないとき（network）だけで、
+ * サーバーからエラー応答が返ったときはその旨を出す。
+ * failure が無いときは取得中の控え表示として中立な文にする。
+ */
+export function cacheNoticeText(
+  cachedAt: number,
+  today: string,
+  failure: CacheFailure | null
+): string {
+  const when = cachedWhenText(cachedAt, today);
+  if (!failure) {
+    return `前回のデータを表示しています（${when}）`;
+  }
+  if (failure.kind === 'server') {
+    const detail = failure.detail ? `${failure.detail}・` : '';
+    return `サーバーエラーのため前回のデータを表示しています（${detail}${when}）・自動で再取得します`;
+  }
+  return `通信できないため前回のデータを表示しています（${when}）・自動で再取得します`;
+}
+
+/** 旧名（互換用）。通信断として扱う */
+export function offlineNoticeText(cachedAt: number, today: string): string {
+  return cacheNoticeText(cachedAt, today, { kind: 'network' });
+}
+
+/**
+ * キャッシュ表示中の自動再取得の待ち時間（ms）。
+ * 失敗が続くほど間隔を空け、上限で頭打ちにする。
+ */
+export function cacheRetryDelayMs(consecutiveFailures: number): number {
+  const n = Math.max(0, Math.floor(consecutiveFailures));
+  return Math.min(60000, 10000 * 2 ** n);
 }

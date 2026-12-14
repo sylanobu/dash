@@ -28,14 +28,14 @@ import {
   fetchMonth,
   fetchRecordSheet,
 } from '../lib/api';
-import { runMutation } from '../lib/offlineQueue';
+import { QueuedReason, queuedMessage, runMutation } from '../lib/offlineQueue';
 import { errorReason } from '../lib/errors';
 import { useAuth } from '../lib/AuthContext';
 import {
   addDays,
   fmtDateJa,
   mondayOf,
-  todayJst,
+  recordTodayJst,
 } from '../lib/date';
 import { useResyncHandler } from '../lib/resync';
 import { captureAndShareSheet } from '../lib/sheetCapture';
@@ -78,7 +78,7 @@ export default function RecordSheetExport({
   const insets = useSafeAreaInsets();
   const { width: winW } = useWindowDimensions();
   const [mode, setMode] = useState<Mode>('week');
-  const [anchor, setAnchor] = useState<string>(() => todayJst());
+  const [anchor, setAnchor] = useState<string>(() => recordTodayJst());
   const [sheetDays, setSheetDays] = useState<RecordSheetDay[] | null>(null);
   const [sheetWeek, setSheetWeek] = useState<RecordSheetWeek | null>(null);
   const [monthly, setMonthly] = useState<MonthlySheetResponse | null>(null);
@@ -106,7 +106,7 @@ export default function RecordSheetExport({
   const ym = anchor.slice(0, 7);
   /** 週フィールドの保存キー（表示中期間が属する週の月曜） */
   const monday = mondayOf(from);
-  const today = todayJst();
+  const today = recordTodayJst();
   const isCurrent =
     mode === 'week'
       ? from === mondayOf(today)
@@ -247,6 +247,7 @@ export default function RecordSheetExport({
     setSaveErr('');
     // Phase 44: オフライン時はキューへ入り、画面は楽観更新する
     let queued = false;
+    let queuedReason: QueuedReason | undefined;
     try {
       if (editTarget.kind === 'monthGoal') {
         // Phase 27: 月間目標（月間記録DBへ保存）
@@ -257,6 +258,7 @@ export default function RecordSheetExport({
         );
         if (r.status === 'queued') {
           queued = true;
+          queuedReason = r.queuedReason;
           setMonthly((m) => (m ? { ...m, goal: editText } : m));
         } else {
           const sheet = await fetchMonthlySheet(ym);
@@ -290,6 +292,7 @@ export default function RecordSheetExport({
         );
         if (r.status === 'queued') {
           queued = true;
+          queuedReason = r.queuedReason;
           setMonthly((m) =>
             m
               ? {
@@ -323,7 +326,7 @@ export default function RecordSheetExport({
           },
           '日次振り返りの保存'
         );
-        if (r.status === 'queued') queued = true;
+        if (r.status === 'queued') { queued = true; queuedReason = r.queuedReason; }
         const date = editTarget.date;
         setSheetDays((ds) =>
           (ds || []).map((d) =>
@@ -342,6 +345,7 @@ export default function RecordSheetExport({
         );
         if (r.status === 'queued') {
           queued = true;
+          queuedReason = r.queuedReason;
           setSheetWeek((w) => (w ? { ...w, eval: editEval } : w));
         } else {
           setSheetWeek(r.value.week);
@@ -375,6 +379,7 @@ export default function RecordSheetExport({
         );
         if (r.status === 'queued') {
           queued = true;
+          queuedReason = r.queuedReason;
           setSheetWeek((w) =>
             w
               ? {
@@ -395,7 +400,7 @@ export default function RecordSheetExport({
       }
       setEditTarget(null);
       setDoneMsg(
-        queued ? 'オフラインのため、接続が戻ったら送信します' : '保存しました'
+        queued ? queuedMessage(queuedReason) : '保存しました'
       );
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -515,7 +520,7 @@ export default function RecordSheetExport({
             {!isCurrent && (
               <Pressable
                 style={styles.currentBtn}
-                onPress={() => setAnchor(todayJst())}
+                onPress={() => setAnchor(recordTodayJst())}
                 hitSlop={8}
               >
                 <Text style={styles.currentBtnText}>

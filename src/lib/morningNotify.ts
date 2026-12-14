@@ -137,13 +137,18 @@ export async function ensureMorningNotifyPermissionOnce(): Promise<void> {
   await requestNotifyPermission();
 }
 
+let morningRefreshSeq = 0;
+let morningScheduledFireAt: number | null = null;
+
 /** 次回 7:00 の通知を張り直す（件数は最新のタスクから数える） */
 export async function refreshMorningNotification(): Promise<void> {
+  const seq = ++morningRefreshSeq;
   const m = notifModule();
   if (!m) return;
   try {
     if (!prefEnabled('morningNotify')) {
       await m.cancelScheduledNotificationAsync(NOTIFY_ID).catch(() => {});
+      morningScheduledFireAt = null;
       emit({ ...state, nextFireAt: null });
       return;
     }
@@ -155,12 +160,14 @@ export async function refreshMorningNotification(): Promise<void> {
     const plan = nextMorningPlan(Date.now());
     let count = 0;
     let totalMin = 0;
+    let fetched = false;
     try {
       if (plan.isToday) {
         const d = await fetchData();
         const ts = d.todayTasks.filter((t) => !t.done);
         count = ts.length;
         totalMin = ts.reduce((s, t) => s + (t.est || 0), 0);
+        fetched = true;
       } else {
         const mo = await fetchMonth(plan.date.slice(0, 7));
         const ts = mo.tasks.filter(
@@ -168,9 +175,25 @@ export async function refreshMorningNotification(): Promise<void> {
         );
         count = ts.length;
         totalMin = ts.reduce((s, t) => s + (t.est || 0), 0);
+        fetched = true;
       }
     } catch {
-      /* 件数が取れなくても通知自体は出す（0件文面になる） */
+      /* 取得失敗時は既存予約を維持する（0件文面で上書きしない） */
+    }
+    if (seq !== morningRefreshSeq) return; // 古い張り直しは捨てる
+    if (!prefEnabled('morningNotify')) {
+      await m.cancelScheduledNotificationAsync(NOTIFY_ID).catch(() => {});
+      morningScheduledFireAt = null;
+      emit({ ...state, nextFireAt: null });
+      return;
+    }
+    if (
+      !fetched &&
+      morningScheduledFireAt != null &&
+      morningScheduledFireAt > Date.now()
+    ) {
+      emit({ permission, nextFireAt: morningScheduledFireAt });
+      return;
     }
     await m.cancelScheduledNotificationAsync(NOTIFY_ID).catch(() => {});
     await m.scheduleNotificationAsync({
@@ -182,6 +205,7 @@ export async function refreshMorningNotification(): Promise<void> {
         ...(Platform.OS === 'android' ? { channelId: CHANNEL_ID } : {}),
       },
     });
+    morningScheduledFireAt = plan.fireAt;
     emit({ permission, nextFireAt: plan.fireAt });
   } catch {
     /* 通知の失敗でアプリを止めない */

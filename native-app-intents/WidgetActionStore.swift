@@ -49,6 +49,9 @@ enum WidgetActionStore {
   private static let pendingKey = "dashWidgetPendingActions"
   private static let openAddKey = "dashOpenAddTask"
   private static let lock = NSLock()
+  /// flushQueue の直列化用チェーン（Intent とタイムライン取得が
+  /// 同じキューを並行送信すると開始が二重実行され複製記録になる）
+  private static var flushChain: Task<Void, Never>?
 
   // MARK: - 公開操作
 
@@ -96,7 +99,7 @@ enum WidgetActionStore {
     reloadAll()
     updateBadge(remaining)
     await flushQueue()
-    await sendAction(action)
+    reloadAll()
     return true
   }
 
@@ -131,7 +134,9 @@ enum WidgetActionStore {
                 taskId: task.id,
                 name: task.title,
                 materialId: task.materialId,
-                material: task.material,
+                // タスク自体が教材（教材 ID＝タスク ID）のとき教材名は
+                // タスク名。一覧表示用の親名をタイマーへ持ち込まない
+                material: task.materialId == task.id ? task.title : task.material,
                 subject: task.subject,
                 segmentStartedAtEpochMs: now,
                 accumulatedMs: 0,
@@ -169,7 +174,7 @@ enum WidgetActionStore {
     _ = taskMaterialId
     _ = taskSubject
     await flushQueue()
-    await sendAction(action)
+    reloadAll()
   }
 
   static func stopTimer() async {
@@ -206,11 +211,11 @@ enum WidgetActionStore {
     }
     reloadAll()
     await onTimerStopped()
-    guard let action else { return }
+    guard action != nil else { return }
     _ = recordId
     _ = wasPaused
     await flushQueue()
-    await sendAction(action)
+    reloadAll()
   }
 
   static func completeCurrentTask() async {
@@ -371,6 +376,8 @@ enum WidgetActionStore {
   }
 
   private static func materialName(of task: DashSnapshot.Task) -> String {
+    // タスク自体が教材のとき教材名はタスク名（親名を出さない）
+    if task.materialId == task.id { return task.title }
     if let material = task.material, !material.isEmpty { return material }
     return task.title
   }
@@ -545,6 +552,19 @@ enum WidgetActionStore {
   }
 
   static func flushQueue() async {
+    let task: Task<Void, Never> = lock.withLock {
+      let previous = flushChain
+      let next = Task {
+        if let previous { await previous.value }
+        await flushQueueOnce()
+      }
+      flushChain = next
+      return next
+    }
+    await task.value
+  }
+
+  private static func flushQueueOnce() async {
     let queue = loadQueue()
     for action in queue {
       let status = await sendAction(action)

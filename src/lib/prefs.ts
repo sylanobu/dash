@@ -38,6 +38,10 @@ const STORE_KEYS: Record<PrefKey, string> = {
   widgetLifeEvents: 'pref_widget_life_events',
 };
 
+// 読み込み完了前に変更されたキーは、読み込み結果で上書きしない
+const dirtyPrefKeys = new Set<PrefKey>();
+let loadPrefsPromise: Promise<void> | null = null;
+
 let cache: Record<PrefKey, boolean> = {
   haptics: true,
   eventKit: false,
@@ -287,7 +291,16 @@ function notify() {
   for (const l of listeners) l();
 }
 
-export async function loadPrefs(): Promise<void> {
+export function loadPrefs(): Promise<void> {
+  if (!loadPrefsPromise) {
+    loadPrefsPromise = loadPrefsInner().finally(() => {
+      loadPrefsPromise = null;
+    });
+  }
+  return loadPrefsPromise;
+}
+
+async function loadPrefsInner(): Promise<void> {
   const next = { ...cache };
   for (const key of Object.keys(STORE_KEYS) as PrefKey[]) {
     try {
@@ -295,6 +308,7 @@ export async function loadPrefs(): Promise<void> {
         Platform.OS === 'web'
           ? window.localStorage.getItem(STORE_KEYS[key])
           : await SecureStore.getItemAsync(STORE_KEYS[key]);
+      if (dirtyPrefKeys.has(key)) continue;
       if (raw === '0') next[key] = false;
       else if (raw === '1') next[key] = true;
     } catch {
@@ -365,6 +379,7 @@ export function prefEnabled(key: PrefKey): boolean {
 }
 
 export function setPref(key: PrefKey, value: boolean): void {
+  dirtyPrefKeys.add(key);
   cache = { ...cache, [key]: value };
   notify();
   const raw = value ? '1' : '0';

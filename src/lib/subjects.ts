@@ -43,3 +43,20 @@ export const SUBJECT_BAR_COLOR_NONE = '#B6BEC9';
 export function subjectBarColor(subject?: string | null): string {
   return (subject && SUBJECT_BAR_COLORS[subject]) || SUBJECT_BAR_COLOR_NONE;
 }
+
+/**
+ * 統計の教材別集計（日次サマリー「教材別」）のバケット名。
+ * 教材があれば教材名、無ければ記録自身の科目、どちらも無いときだけ
+ * 「未判定」。単独タスク（元教材なし）から作られた記録は科目が付くのが
+ * 正常で、未判定にはしない（2026-12-11）。
+ * Worker の aggregateRecords（muse-dash-api/react/worker-v12.js）が
+ * 同じ規則で集計する。変更時は両方をそろえること。
+ */
+export function recordStatsBucket(
+  materialName: string | null | undefined,
+  subject: string | null | undefined
+): string {
+  if (materialName) return materialName;
+  if (subject) return subject;
+  return '未判定';
+}

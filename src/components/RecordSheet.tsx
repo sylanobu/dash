@@ -26,9 +26,9 @@ import { WEEK, addDays, parseYmd } from '../lib/date';
  *           ※様式の「部活動・習い事などの予定」列もユーザー指示
  *           （2026-12-05）で置かない意図的な乖離。空いた幅は帯（flex）が
  *           吸収して広がる。様式監査で戻さないこと。
- *   「1日の記録」帯: AM2:00〜翌AM2:00 の24時間軸（1時間ごとの目盛り＋
+ *   「1日の記録」帯: AM3:00〜翌AM3:00 の24時間軸（1時間ごとの目盛り＋
  *           30分ごとの短い補助目盛り）。時刻ラベルは24時間表記
- *           （2,3,…,23,0,1。AM/PM 表記は置かない — ユーザー指示
+ *           （3,4,…,23,0,1,2。AM/PM 表記は置かない — ユーザー指示
  *           2026-12-05 による意図的な乖離。様式監査で戻さないこと）。
  *           ▲=起床、●=就寝、
  *           学習セッションは科目色の角丸バー＋真上に「教材 | 内容」
@@ -42,9 +42,9 @@ import { WEEK, addDays, parseYmd } from '../lib/date';
  *           引く。描画機構も react-native-svg をやめ、帯は絶対配置
  *           View のみで描く（横位置は全要素とも分→% の単一スケール。
  *           先生用ページと同一仕様）。
- *           セッションはタイマー記録（Worker が AM2:00 帰属で日別に返す）。
+ *           セッションはタイマー記録（Worker が AM3:00 帰属で日別に返す）。
  *           ※様式の帯は AM4:00 起点だが、ユーザー指示（2026-12-05）で
- *           AM2:00 起点に変更した意図的な乖離。様式監査で戻さないこと。
+ *           AM3:00 起点に変更した意図的な乖離（2026-12-13 に AM2:00 から AM3:00 へ。記録の切り替えと統一）。様式監査で戻さないこと。
  *           帯の背景には生活スパン（計画カレンダー＝生活カレンダーの全
  *           イベント、ユーザー決定 2026-12-05）を薄く敷く。Worker が帯窓と
  *           重なる日ごとに lifeSpans として返し、ここで軸座標へ変換する。
@@ -93,7 +93,7 @@ import { WEEK, addDays, parseYmd } from '../lib/date';
  */
 
 export interface BandSession {
-  /** 帯軸上の開始（AM2:00 = 0 とした分、0..1440 にクランプ済み） */
+  /** 帯軸上の開始（AM3:00 = 0 とした分、0..1440 にクランプ済み） */
   startMin: number;
   /** 帯軸上の終了（同上、startMin より大きい） */
   endMin: number;
@@ -170,12 +170,12 @@ export function fmtSheetHours(min: number): string {
   return (min / 60).toFixed(1);
 }
 
-/** "6:30" / "06:30" → 帯軸位置（AM2:00=0 の分）。解釈できなければ null */
+/** "6:30" / "06:30" → 帯軸位置（AM3:00=0 の分）。解釈できなければ null */
 function axisMinFromTimeText(text: string): number | null {
   const m = String(text || '').match(/(\d{1,2}):(\d{2})/);
   if (!m) return null;
   const mins = Number(m[1]) * 60 + Number(m[2]);
-  return ((mins - 120) % 1440 + 1440) % 1440;
+  return ((mins - 180) % 1440 + 1440) % 1440;
 }
 
 const LIFE_LABEL_BOX_MIN = 195; // 予定名ラベルの最大幅（帯軸の分換算、約120px）
@@ -294,7 +294,7 @@ function assignLifeLabels(
  * - 起床 / 就寝 / 振り返りメモ: DB の保存値のみ（他に源が無い）。
  *   DB の「部活動・習い事などの予定」は列自体を置かないため読まない。
  * - 帯のセッション: Worker が返す sessions（タイマー記録）を帯軸座標へ変換。
- *   計測中（end=null）は描画時刻を終了とする。帯窓（AM2:00〜翌AM2:00）の
+ *   計測中（end=null）は描画時刻を終了とする。帯窓（AM3:00〜翌AM3:00）の
  *   外にはみ出す分はクランプする。
  */
 export function buildSheetRows(
@@ -326,7 +326,7 @@ export function buildSheetRows(
     const storedEval = (sd?.eval || '').trim();
     const reflection = MARKS.includes(storedEval) ? storedEval : '';
 
-    const windowStart = Date.parse(`${d}T02:00:00+09:00`);
+    const windowStart = Date.parse(`${d}T03:00:00+09:00`);
     // 背景スパン（計画カレンダー＝生活カレンダーの全イベント）: 帯窓との
     // 重なりを軸座標へ変換し、軸端でクランプする（睡眠は前日の帯の末尾と
     // 当日の帯の先頭の両方に載るため、●→▲ が背景でつながる）。
@@ -435,8 +435,8 @@ const STRIP_H = 12; // 予定ストリップ（軸＋時刻数字の下）の高
 const GUIDE_COLOR = 'rgba(100, 116, 139, 0.45)'; // 補助線（軸 1.4px より細い 1px・薄グレー）
 
 const TICKS = [...Array(24)].map((_, i) => {
-  const h = 2 + i; // 2..25（24 = 翌0時、25 = 翌1時、軸の終端は翌2時）
-  // 24時間表記（ユーザー指示 2026-12-05）: 2,3,…,23,0,1
+  const h = 3 + i; // 3..26（24 = 翌0時、26 = 翌2時、軸の終端は翌3時）
+  // 24時間表記（ユーザー指示 2026-12-05）: 3,4,…,23,0,1,2
   return { i, label: String(h % 24), hour: h };
 });
 /** 30分ごとの補助目盛り（ユーザー指示 2026-12-05、短いティック） */
@@ -699,7 +699,7 @@ function DayBand({ row }: { row: SheetRow }) {
             fontSize: 9.5,
             lineHeight: 11,
             fontWeight:
-              t.hour === 2 || t.hour === 12 || t.hour === 24 ? '700' : '400',
+              t.hour === 3 || t.hour === 12 || t.hour === 24 ? '700' : '400',
             color: ink,
           }}
         >

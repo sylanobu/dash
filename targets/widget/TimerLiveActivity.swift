@@ -27,7 +27,7 @@ struct TimerLiveActivityWidget: Widget {
           HStack(spacing: 6) {
             TimerStateGlyph(paused: context.state.isPaused)
             OneLineTitle(
-              material: context.attributes.taskName == nil ? "" : context.attributes.materialName,
+              material: context.attributes.taskName == nil || context.attributes.taskName == context.attributes.materialName ? "" : context.attributes.materialName,
               content: context.attributes.taskName ?? context.attributes.materialName,
               size: 15,
               weight: .semibold,
@@ -73,7 +73,7 @@ struct TimerLockScreenView: View {
         // 一時停止中は灰色ポチではなく青い❚❚記号、「一時停止中」の文字は出さない
         TimerStateGlyph(paused: state.isPaused, dotSize: 9)
         OneLineTitle(
-          material: taskName == nil ? "" : materialName,
+          material: taskName == nil || taskName == materialName ? "" : materialName,
           content: taskName ?? materialName,
           size: 15,
           weight: .semibold,

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
 import {
   ActivityIndicator,
   Pressable,
@@ -10,12 +11,20 @@ import {
   View,
 } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
-import { ApiError, StatsResponse, fetchStats } from '../lib/api';
+import { ApiError, FetchFailure, StatsResponse } from '../lib/api';
+import {
+  fetchStatsWithCache,
+  loadStatsCache,
+  saveStatsCache,
+  useAutoRefetchWhenCached,
+} from '../lib/dataCache';
+import { cacheNoticeText } from '../lib/dataCachePlan';
 import { useAuth } from '../lib/AuthContext';
-import { WEEK, addDays, fmtDurMin, mondayOf, pad, todayJst } from '../lib/date';
+import { WEEK, addDays, fmtDurMin, mondayOf, pad, recordTodayJst } from '../lib/date';
 import { C, FONT, common, glassBlur, glassShadow } from '../lib/theme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { requestResync, useResyncHandler } from '../lib/resync';
+import { createFetchGate } from '../lib/fetchGate';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
 import { Seg } from './fields';
 import { GlassFill } from './GlassFill';
@@ -24,6 +33,7 @@ import {
   useWebPullToRefresh,
 } from './PullToRefresh';
 import RecordSheetExport from './RecordSheetExport';
+import MockExamCard from './MockExamCard';
 import { Flash, useFlash } from './ui';
 
 type Period = 'week' | 'month' | 'all';
@@ -62,6 +72,11 @@ export default function StatsScreen() {
   const bottomClearance = useTabBarClearance(30);
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [err, setErr] = useState('');
+  // Phase 52: キャッシュ表示中かどうか（案内文と自動再取得用）
+  const [statsCachedAt, setStatsCachedAt] = useState<number | null>(null);
+  const [statsFailure, setStatsFailure] = useState<FetchFailure | null>(null);
+  const statsRef = useRef<StatsResponse | null>(null);
+  const lastLoadAtRef = useRef(0);
   const [period, setPeriod] = useState<Period>('week');
   const [hmYm, setHmYm] = useState<string | null>(null);
   // 期間ページング（ユーザー指定で Web と意図的に差分）: 表示中の週/月のアンカー。
@@ -76,10 +91,34 @@ export default function StatsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [toast, flash] = useFlash();
 
+  const applyStats = useCallback((j: StatsResponse) => {
+    statsRef.current = j;
+    setStats(j);
+  }, []);
+
+  const fetchGateRef = useRef(createFetchGate());
   const load = useCallback(async (): Promise<boolean> => {
+    const generation = fetchGateRef.current.begin();
+    // Phase 52: 表示が無いときはまずキャッシュを出してから取り直す
+    // （スピナーのまま待たせない。取得できれば差し替わる）
+    if (!statsRef.current) {
+      const c = await loadStatsCache();
+      if (c) applyStats(c.payload);
+    }
     try {
-      const j = await fetchStats();
-      setStats(j);
+      const r = await fetchStatsWithCache();
+      if (!fetchGateRef.current.isCurrent(generation)) return false;
+      lastLoadAtRef.current = Date.now();
+      if (r.fromCache) {
+        if (!statsRef.current) applyStats(r.data);
+        setStatsCachedAt(r.cachedAt);
+        setStatsFailure(r.failure);
+        setErr('');
+        return false;
+      }
+      applyStats(r.data);
+      setStatsCachedAt(null);
+      setStatsFailure(null);
       setErr('');
       return true;
     } catch (e) {
@@ -87,10 +126,22 @@ export default function StatsScreen() {
         await signOut();
         return false;
       }
-      setErr('統計を読み込めませんでした');
+      if (!statsRef.current) setErr('統計を読み込めませんでした');
       return false;
     }
-  }, [signOut]);
+  }, [signOut, applyStats]);
+
+  // キャッシュ表示中は手動再読み込みなしで自動再取得する
+  useAutoRefetchWhenCached(statsCachedAt != null, load);
+
+  // タブに戻ってきたとき、古ければ取り直す（キャッシュ表示中は即時）
+  useFocusEffect(
+    useCallback(() => {
+      if (statsCachedAt != null || Date.now() - lastLoadAtRef.current > 60000) {
+        void load();
+      }
+    }, [statsCachedAt, load])
+  );
 
   // Phase 42: 引っ張り再同期と設定の「すべて再同期」の受け口
   useResyncHandler(
@@ -98,13 +149,16 @@ export default function StatsScreen() {
     useCallback(
       async (payload) => {
         if (payload.stats) {
-          setStats(payload.stats);
+          applyStats(payload.stats);
+          void saveStatsCache(payload.stats);
+          setStatsCachedAt(null);
+          setStatsFailure(null);
           setErr('');
           return;
         }
         if (!(await load())) throw new Error('統計の再同期に失敗しました');
       },
-      [load]
+      [load, applyStats]
     )
   );
   const onRefresh = useCallback(async () => {
@@ -126,7 +180,7 @@ export default function StatsScreen() {
 
   const view = useMemo(() => {
     if (!stats) return null;
-    const today = stats.today || todayJst();
+    const today = stats.today || recordTodayJst();
     const days = stats.days;
     const byDate = new Map(days.map((d) => [d.date, d]));
     const ymNow = today.slice(0, 7);
@@ -586,6 +640,15 @@ export default function StatsScreen() {
           />
         </View>
 
+        {/* Phase 52: キャッシュ表示中の案内（取得できれば自動で消える） */}
+        {statsCachedAt != null && (
+          <View style={styles.cacheNotice}>
+            <Text style={styles.cacheNoticeText}>
+              {cacheNoticeText(statsCachedAt, view.today, statsFailure)}
+            </Text>
+          </View>
+        )}
+
         {/* 期間ページング（ユーザー指定: 週/月は ‹ › で前後へ移動できる） */}
         {period !== 'all' && (
           <View style={styles.periodNav}>
@@ -679,6 +742,7 @@ export default function StatsScreen() {
               </View>
               <View style={styles.gridCol}>{heatmapWidget}</View>
             </View>
+            <MockExamCard onToast={flash} />
           </>
         ) : (
           <>
@@ -686,6 +750,7 @@ export default function StatsScreen() {
             {donutWidget}
             {heatmapWidget}
             {renderRecent(false)}
+            <MockExamCard onToast={flash} />
           </>
         )}
       </ScrollView>
@@ -724,6 +789,22 @@ function HeroCell({
 const styles = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center', gap: 14 },
   errText: { fontFamily: FONT, color: C.red, fontSize: 14 },
+  cacheNotice: {
+    marginHorizontal: 14,
+    marginBottom: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: C.hair,
+    backgroundColor: 'rgba(255,255,255,0.55)',
+  },
+  cacheNoticeText: {
+    fontFamily: FONT,
+    fontSize: 12.5,
+    color: C.slate,
+    lineHeight: 18,
+  },
   // .stats-head
   head: {
     flexDirection: 'row',

@@ -964,7 +964,13 @@ export default function TimetableScreen({
                           ) : (
                             <Text
                               key={evKey(ev)}
-                              style={styles.allDayChip}
+                              style={[
+                                styles.allDayChip,
+                                {
+                                  backgroundColor: tintOf(ev.color, 0.24),
+                                  borderColor: tintOf(ev.color, 0.5),
+                                },
+                              ]}
                               numberOfLines={1}
                               onPress={() => openEdit(ev)}
                             >
@@ -1198,7 +1204,11 @@ function TtMonthGrid({
                       testID={`tt-bar-${ymd}`}
                       style={[
                         styles.mStrip,
-                        { backgroundColor: tintOf(ev.color, 0.16) },
+                        {
+                          backgroundColor: tintOf(ev.color, 0.3),
+                          borderLeftWidth: 2.5,
+                          borderLeftColor: hexOf(ev.color),
+                        },
                       ]}
                     >
                       <Text
@@ -2028,11 +2038,19 @@ const EventBlock = React.memo(function EventBlock({
       <Animated.View
         style={[
           styles.block,
-          life && styles.blockLife,
+          life
+            ? styles.blockLife
+            : { backgroundColor: tintOf(ev.color, 0.16) },
           { top, left, width },
           animStyle,
         ]}
       >
+        {!life ? (
+          <View
+            pointerEvents="none"
+            style={[styles.blockAccent, { backgroundColor: hexOf(ev.color) }]}
+          />
+        ) : null}
         <Text
           style={[
             styles.blockTitle,
@@ -2406,7 +2424,10 @@ const styles = StyleSheet.create({
     left: 3,
     right: 3,
     borderRadius: 10,
-    backgroundColor: 'rgba(90,100,117,0.10)',
+    backgroundColor: 'rgba(90,100,117,0.16)',
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(90,100,117,0.4)',
     zIndex: 0,
     paddingTop: 3,
     alignItems: 'center',
@@ -2459,12 +2480,20 @@ const styles = StyleSheet.create({
   },
   // 編集モードの生活ブロック: 背景レイヤーと同じ slate トーン
   blockLife: {
-    backgroundColor: 'rgba(90,100,117,0.10)',
-    borderColor: 'rgba(100,116,139,0.08)',
+    backgroundColor: 'rgba(90,100,117,0.16)',
+    borderStyle: 'dashed',
+    borderColor: 'rgba(90,100,117,0.4)',
     shadowOpacity: 0,
     elevation: 0,
   },
   blockLifeText: { color: C.faint },
+  blockAccent: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 3.5,
+  },
   blockTitle: {
     fontFamily: FONT,
     fontSize: 11,

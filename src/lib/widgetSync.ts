@@ -2,11 +2,12 @@ import { Platform } from 'react-native';
 import { DashData, fetchData, get, getApiToken, post } from './api';
 import { getCalData, refreshCalWeek, subscribeCalData } from './calStore';
 import { API_BASE } from './config';
-import { mondayOf, todayJst } from './date';
+import { mondayOf, taskTodayJst, todayJst } from './date';
 import { scheduleDeadlineRefresh } from './deadlineNotify';
 import {
   applyPendingToData,
   pendingOpenRecord,
+  resolveRecordId,
   runMutation,
 } from './offlineQueue';
 import {
@@ -21,8 +22,11 @@ import {
 } from './prefs';
 import {
   clearTimerSession,
+  getLastLocalTimerChangeAtMs,
   getOpenRecord,
   getTimerSession,
+  isRecordStopped,
+  noteRecordStopped,
   setOpenRecordLocal,
   setTimerSession,
   subscribeOpenRecord,
@@ -31,6 +35,7 @@ import {
 import { TimerSession } from './timerSessionPlan';
 import {
   WidgetPendingAction,
+  applyWidgetPendingToggles as applyTogglesToList,
   parsePendingActions,
   planFlushDetailed,
 } from './widgetQueue';
@@ -124,8 +129,6 @@ let activityId: string | null = null;
 let activityMaterial: string | null = null;
 let activityStartMs = 0;
 let started = false;
-let writing = false;
-let writeAgain = false;
 let flushing: Promise<void> | null = null;
 
 function groupIDs(): string[] {
@@ -298,6 +301,9 @@ function writeAuth(): void {
  * アプリのセッションへ取り込む（一時停止・再開・終了の反映）。
  * スナップショットがセッションより新しい場合だけ取り込む。
  */
+/** 直近に自分が書いたスナップショットの updatedAt（自己適用ループ防止） */
+let lastWrittenSnapshotAtMs = 0;
+
 function applySnapshotTimer(): boolean {
   const json = readGroupValue(SNAPSHOT_KEY);
   if (!json) return false;
@@ -307,10 +313,82 @@ function applySnapshotTimer(): boolean {
   } catch {
     return false;
   }
-  if (!snap || snap.date !== todayJst()) return false;
+  // 日付は今日か前日まで許す。ウィジェットで2:59に停止し、3時を
+  // 跨いでアプリを開くと、スナップショット日付が前日になって
+  // idle が取り込まれず、復元セッションが計測中のまま残るため。
+  // 古いスナップショットは下の新旧ガード（最終書き込み・ローカル
+  // 操作・セッション更新時刻）で弾く。
+  const snapToday = taskTodayJst();
+  if (!snap || (snap.date !== snapToday && snap.date !== addDaysYmd(snapToday, -1)))
+    return false;
+  // 自分が書いたスナップショットは取り込み直さない（適用→再書き込み→
+  // 再適用の同期ループで描画が暴走し、ErrorBoundary に至るため）
+  if (
+    typeof snap.updatedAtEpochMs === 'number' &&
+    snap.updatedAtEpochMs <= lastWrittenSnapshotAtMs
+  )
+    return false;
+  // ローカルのタイマー操作（開始・終了）より古いスナップショットは
+  // 取り込まない。ウィジェット側が書き直した計測中スナップショットが
+  // アプリの停止より古い場合に、停止直後の計測表示が復活するのを防ぐ。
+  if (
+    typeof snap.updatedAtEpochMs === 'number' &&
+    snap.updatedAtEpochMs <= getLastLocalTimerChangeAtMs()
+  )
+    return false;
   const session = getTimerSession();
   if (session && snap.updatedAtEpochMs <= session.updatedAtMs) return false;
-  const t: WidgetTimerSnap = snap.timer;
+  const rawTimer = (snap as { timer?: unknown }).timer;
+  if (!rawTimer || typeof rawTimer !== 'object') return false;
+  // Swift 側・旧形式のスナップショットでも表示側の前提（文字列・有限の
+  // 数値）を壊さないよう、タイマー状態を正規化してから取り込む
+  const rt = rawTimer as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const num = (v: unknown, fallback: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  const nowForNorm = Date.now();
+  const t: WidgetTimerSnap =
+    rt.state === 'idle'
+      ? { state: 'idle' }
+      : {
+          state: rt.state === 'paused' ? 'paused' : 'running',
+          materialName: str(rt.materialName) || str(rt.material) || str(rt.name),
+          name: str(rt.name),
+          materialId: typeof rt.materialId === 'string' ? rt.materialId : null,
+          // タスク自体が教材（教材 ID＝タスク ID）のとき教材名はタスク名。
+          // スナップショット側は表示の重複回避で空にしているため復元する。
+          // 旧ウィジェットが親名を書いた場合もタスク名へ寄せる
+          material:
+            typeof rt.materialId === 'string' &&
+            typeof rt.taskId === 'string' &&
+            rt.materialId === rt.taskId
+              ? str(rt.name)
+              : str(rt.material),
+          subject: str(rt.subject),
+          segmentStartedAtEpochMs: num(
+            rt.segmentStartedAtEpochMs ?? rt.startEpochMs,
+            nowForNorm
+          ),
+          accumulatedMs: num(
+            rt.accumulatedMs ??
+              (typeof rt.accumulatedSeconds === 'number'
+                ? rt.accumulatedSeconds * 1000
+                : undefined),
+            0
+          ),
+          ...(rt.state === 'paused'
+            ? { pausedAtEpochMs: num(rt.pausedAtEpochMs, nowForNorm) }
+            : {}),
+          startEpochMs: num(rt.startEpochMs ?? rt.segmentStartedAtEpochMs, nowForNorm),
+          accumulatedSeconds: num(rt.accumulatedSeconds, 0),
+          recordId:
+            typeof rt.recordId === 'string' && rt.recordId
+              ? rt.recordId
+              : `temp-snap-${nowForNorm}`,
+          ...(typeof rt.taskId === 'string' && rt.taskId
+            ? { taskId: rt.taskId }
+            : {}),
+        } as WidgetTimerSnap;
   if (t.state === 'paused') {
     // 一時停止は廃止: 過去の一時停止スナップショットは、区間合計を
     // 引き継いで今から計測中として取り込む（新規区間は Gate 側で送信）
@@ -335,11 +413,17 @@ function applySnapshotTimer(): boolean {
   }
   if (t.state === 'idle') {
     if (session) {
-      clearTimerSession();
+      // ウィジェット/LA側の停止を取り込む。終了済みとして記録し、
+      // サーバーの停止が未着の再取得結果で復活しないようにする。
+      // 開始直後の停止ではセッションが一時IDのままのため、実IDでも記録する。
+      noteRecordStopped(session.recordId, snap.updatedAtEpochMs);
+      noteRecordStopped(resolveRecordId(session.recordId), snap.updatedAtEpochMs);
+      clearTimerSession(true);
       return true;
     }
     return false;
   }
+  if (isRecordStopped(t.recordId)) return false;
   const next: TimerSession = {
     state: t.state,
     recordId: t.recordId,
@@ -397,8 +481,11 @@ async function flushWidgetActions(): Promise<number> {
     // ウィジェット側の一時停止・再開・終了をセッションへ反映する
     const applied = applySnapshotTimer();
     // オフラインで未送信のタイマー開始が残れば計測中表示を復元する
+    // （終了済みの記録は復元しない）
     const pending = pendingOpenRecord();
-    if (pending && !getOpenRecord()) setOpenRecordLocal(pending);
+    if (pending && !getOpenRecord() && !isRecordStopped(pending.id)) {
+      setOpenRecordLocal(pending);
+    }
     return ops.length + (applied ? 1 : 0);
   })();
   flushing = run.then(
@@ -426,20 +513,30 @@ function scheduleWrite(): void {
   // 即時描画: 同一ティックの連続変化だけをまとめて即書き込む
   writeTimer = setTimeout(() => {
     writeTimer = null;
-    void writeSnapshot();
+    void writeLocalSnapshot();
+    void reconcile();
   }, 0);
 }
 
-/** ウィジェット側の保留トグルをデータへ重ねる（楽観表示の巻き戻し防止） */
-function applyWidgetPendingToggles(data: DashData | null): DashData | null {
-  if (!data) return data;
+/**
+ * ウィジェット側の保留トグルをデータへ重ねる（楽観表示の巻き戻し防止）。
+ * ウィジェットでチェックして即アプリを開いたとき、ホーム／課題の
+ * キャッシュ・取得結果が未チェックのまま描画されないよう、
+ * 画面側の setData でも必ずこれを通す。
+ */
+export function applyWidgetPendingToData(data: DashData): DashData {
+  if (Platform.OS !== 'ios') return data;
   const actions = parsePendingActions(readGroupValue(PENDING_KEY));
-  const toggles = actions.filter((a) => a.kind === 'toggle' && a.taskId);
-  if (!toggles.length) return data;
-  const byId = new Map(toggles.map((a) => [a.taskId as string, !!a.done]));
-  const apply = <T extends { id: string; done: boolean }>(list: T[]): T[] =>
-    list.map((t) => (byId.has(t.id) ? { ...t, done: byId.get(t.id) as boolean } : t));
-  return { ...data, todayTasks: apply(data.todayTasks), kadai: apply(data.kadai) };
+  if (!actions.some((a) => a.kind === 'toggle' && a.taskId)) return data;
+  return {
+    ...data,
+    todayTasks: applyTogglesToList(data.todayTasks, actions),
+    kadai: applyTogglesToList(data.kadai, actions),
+  };
+}
+
+function applyWidgetPendingToggles(data: DashData | null): DashData | null {
+  return data ? applyWidgetPendingToData(data) : data;
 }
 
 /** ローカル状態だけでスナップショットを書く（通信なし・即時描画用） */
@@ -459,30 +556,64 @@ async function writeSnapshotNow(): Promise<void> {
   );
   writeAuth();
   // 主経路: App Group へ書いて即リロード（タイマー等のリアルタイム反映）
+  lastWrittenSnapshotAtMs = snap.updatedAtEpochMs;
   writeGroupValue(SNAPSHOT_KEY, JSON.stringify(snap));
   // フォールバック用: 設定とタイマー状態をサーバーへも寄せる（変更時のみ送信）
   void syncWidgetServerSettings().catch(() => {});
   void syncWidgetTimerState(snap).catch(() => {});
   verifySnapshotWrite(snap);
   lastWriteDiag = { ...lastWriteDiag, reloadPresent: reloadWidgets() };
-  await syncBadge(snap);
+  // Live Activity の開始・終了はバッジの許可確認等を待たせない
   await syncLiveActivity(snap);
+  void syncBadge(snap).catch(() => {});
 }
 
-async function writeSnapshot(): Promise<void> {
+let localWriting = false;
+let localWriteAgain = false;
+
+/**
+ * ローカル状態だけの即時書き込み（通信なし）。
+ * タイマー開始・終了などの操作は、通信中の整合処理（保留フラッシュ＋
+ * 再取得）の後ろに並ばず、押した瞬間に App Group へ届く。
+ * 書き込み直前にウィジェット側の最新タイマー状態を取り込むため、
+ * ウィジェットで停止済みの計測中スナップショットを書き戻すこともない。
+ */
+async function writeLocalSnapshot(): Promise<void> {
   if (Platform.OS !== 'ios') return;
-  if (writing) {
-    writeAgain = true;
+  if (localWriting) {
+    localWriteAgain = true;
     return;
   }
-  writing = true;
+  localWriting = true;
   try {
-    // 即時描画: まずローカル状態だけで書く（ウィジェット・バッジ・
-    // Live Activity が通信を待たない）。ウィジェットの保留トグルは
-    // 重ねて適用するので楽観表示は巻き戻らない。
     applySnapshotTimer();
     await writeSnapshotNow();
-    // 裏で整合: ウィジェット保留を流し、変化があれば取り直して書き直す
+  } catch {
+    /* ウィジェット同期の失敗でアプリを止めない */
+  } finally {
+    localWriting = false;
+    if (localWriteAgain) {
+      localWriteAgain = false;
+      void writeLocalSnapshot();
+    }
+  }
+}
+
+let reconciling = false;
+let reconcileAgain = false;
+
+/**
+ * 裏の整合処理: ウィジェット保留を流し、変化があれば取り直して書き直す。
+ * 通信を伴うため即時書き込みとは分離し、操作の表示を待たせない。
+ */
+async function reconcile(): Promise<void> {
+  if (Platform.OS !== 'ios') return;
+  if (reconciling) {
+    reconcileAgain = true;
+    return;
+  }
+  reconciling = true;
+  try {
     const flushed = await flushWidgetActions().catch(() => 0);
     if (flushed > 0) {
       try {
@@ -491,21 +622,29 @@ async function writeSnapshot(): Promise<void> {
         lastData = applyPendingToData(fresh);
         syncOpenRecord(fresh.openRecord, fetchStartedAt);
         const pending = pendingOpenRecord();
-        if (pending && !getOpenRecord()) setOpenRecordLocal(pending);
+        if (pending && !getOpenRecord() && !isRecordStopped(pending.id)) {
+          setOpenRecordLocal(pending);
+        }
       } catch {
         /* 取得できなければ最後の既知データで書く */
       }
-      await writeSnapshotNow();
+      await writeLocalSnapshot();
     }
   } catch {
     /* ウィジェット同期の失敗でアプリを止めない */
   } finally {
-    writing = false;
-    if (writeAgain) {
-      writeAgain = false;
-      void writeSnapshot();
+    reconciling = false;
+    if (reconcileAgain) {
+      reconcileAgain = false;
+      void reconcile();
     }
   }
+}
+
+async function writeSnapshot(): Promise<void> {
+  if (Platform.OS !== 'ios') return;
+  await writeLocalSnapshot();
+  await reconcile();
 }
 
 async function syncBadge(snap: WidgetSnapshot): Promise<void> {
@@ -601,6 +740,9 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
         activityStartMs = start;
       }
     }
+    // タスク自体が教材のとき教材名＝タスク名。Live Activity で
+    // 「タスク名│タスク名」と重ならないよう内容側は渡さない
+    const laTaskName = t.materialName === t.name ? '' : t.name;
     if (
       !activityId ||
       activityMaterial !== t.materialName ||
@@ -614,7 +756,7 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
         snap.doneMinutes,
         snap.totalMinutes,
         taskId,
-        t.name
+        laTaskName
       );
       activityMaterial = t.materialName;
       activityStartMs = startEpochMs;
@@ -650,7 +792,7 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
         snap.doneMinutes,
         snap.totalMinutes,
         taskId,
-        t.name
+        laTaskName
       );
       activityMaterial = t.materialName;
       activityStartMs = startEpochMs;
@@ -668,7 +810,7 @@ async function syncLiveActivity(snap: WidgetSnapshot): Promise<void> {
  * 終日の重複除去は buildEventsForDay 側。
  */
 function currentEvents(dayOffset = 0): WidgetEventSnap[] {
-  const today = lastData?.today ?? todayJst();
+  const today = lastData?.today ?? taskTodayJst();
   const cal = getCalData();
   const hidden = effectiveHiddenNames(
     cal?.calendars ?? [],
@@ -688,7 +830,9 @@ export function initWidgetSync(): void {
   if (started || Platform.OS !== 'ios') return;
   started = true;
   subscribeOpenRecord(() => {
-    void writeSnapshot();
+    // 即時描画: ローカル書き込みを先に、整合処理は裏で追いつく
+    void writeLocalSnapshot();
+    void reconcile();
   });
   // Phase 46: カレンダー取得・編集のたびに予定ウィジェットへ反映する
   subscribeCalData(() => {
@@ -713,7 +857,9 @@ export async function syncWidgetNow(): Promise<void> {
     lastData = await fetchData();
     syncOpenRecord(lastData.openRecord, fetchStartedAt);
     const pending = pendingOpenRecord();
-    if (pending && !getOpenRecord()) setOpenRecordLocal(pending);
+    if (pending && !getOpenRecord() && !isRecordStopped(pending.id)) {
+      setOpenRecordLocal(pending);
+    }
   } catch {
     /* 取得できなければ最後の既知データで書く */
   }

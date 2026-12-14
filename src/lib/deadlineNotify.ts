@@ -134,10 +134,17 @@ export interface DeadlineRefreshOptions {
 }
 
 /** 締切リマインダーを張り直す（データ更新・復帰・再同期で呼ぶ） */
+let pendingRefreshOpts: DeadlineRefreshOptions | null = null;
+
 export function refreshDeadlineNotifications(
   opts: DeadlineRefreshOptions = {}
 ): Promise<void> {
-  if (refreshing) return refreshing;
+  if (refreshing) {
+    // 飛行中の張り直しがある場合、最新要求を1回分だけ後で実行する
+    // （トグルOFFや新しいデータが捨てられないように）
+    pendingRefreshOpts = opts;
+    return refreshing;
+  }
   const run = (async () => {
     const m = notifModule();
     if (!m) return;
@@ -164,6 +171,11 @@ export function refreshDeadlineNotifications(
         opts.data ? Promise.resolve(opts.data) : fetchData().catch(() => null),
         ...yms.map((ym) => monthFor(ym, opts.force === true)),
       ]);
+      if (!data && months.every((mo) => !mo)) {
+        // 取得失敗時は既存予約を維持する（一時的な通信失敗で
+        // 締切通知を全て消さない）
+        return;
+      }
       // 月データの古い done を /api/data の新しい状態で上書きする（id 単位）
       const byId = new Map<string, { id: string; title: string; done: boolean; due: string | null }>();
       for (const mo of months) {
@@ -174,8 +186,14 @@ export function refreshDeadlineNotifications(
         for (const t of [...data.todayTasks, ...data.kadai]) byId.set(t.id, t);
       }
       const plan = deadlineNotificationPlan([...byId.values()], nowMs);
+      // 60秒後発火の特例は fireAt が毎回ずれるため署名に入れない。
+      // 入れると張り直しのたびに先送りされ、発火後も重複する
       const signature = JSON.stringify(
-        plan.map((p) => [p.identifier, p.fireAt, p.body])
+        plan.map((p) => [
+          p.identifier,
+          p.fireAt - nowMs <= 120000 ? 'soon' : p.fireAt,
+          p.body,
+        ])
       );
       if (signature === lastPlanSignature) {
         emit({
@@ -217,6 +235,11 @@ export function refreshDeadlineNotifications(
   })();
   refreshing = run.finally(() => {
     refreshing = null;
+    if (pendingRefreshOpts) {
+      const next = pendingRefreshOpts;
+      pendingRefreshOpts = null;
+      void refreshDeadlineNotifications(next);
+    }
   });
   return refreshing;
 }

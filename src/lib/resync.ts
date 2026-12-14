@@ -13,7 +13,7 @@ import {
 } from './api';
 import { resyncCalendar } from './calStore';
 import { saveDataCache, saveMonthCache, saveStatsCache } from './dataCache';
-import { addDays, mondayOf, todayJst } from './date';
+import { addDays, mondayOf, taskTodayJst } from './date';
 import { refreshDeadlineNotifications } from './deadlineNotify';
 import { refreshMorningNotification } from './morningNotify';
 import { FlushResult, flushQueue } from './offlineQueue';
@@ -91,7 +91,7 @@ async function notify(
 }
 
 async function resyncEverything(): Promise<void> {
-  const today = todayJst();
+  const today = taskTodayJst();
   const monday = mondayOf(today);
   const ym = today.slice(0, 7);
 

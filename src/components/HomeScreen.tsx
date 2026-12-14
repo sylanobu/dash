@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -49,20 +50,34 @@ import {
   fmtElapsed,
   fmtTime,
   nowIsoJst,
+  recordDayOfIso,
+  recordTodayJst,
 } from '../lib/date';
 import { toIsoLocal } from '../lib/lifeBlocks';
 import {
+  clearTimerForRecord,
   getOpenRecord,
+  getTimerSession,
   setOpenRecordLocal,
   syncOpenRecord,
   useOpenRecord,
   useTimerSession,
 } from '../lib/timerStore';
 import { startTimer, stopTimer } from '../lib/timerOps';
-import { TimerSession, timerElapsedMs } from '../lib/timerSessionPlan';
+import {
+  consumeHomeFlash,
+  consumeHomeTimerScroll,
+  subscribeHomeFlash,
+  subscribeHomeTimerScroll,
+} from '../lib/homeTimerScroll';
+import { TimerSession, taskTimerStartInput, timerElapsedMs } from '../lib/timerSessionPlan';
 import { hapticLight, hapticSelection, hapticSuccess } from '../lib/haptics';
 import { requestResync, useResyncHandler } from '../lib/resync';
-import { noteDashData } from '../lib/widgetSync';
+import { createFetchGate } from '../lib/fetchGate';
+import {
+  applyWidgetPendingToData,
+  noteDashData,
+} from '../lib/widgetSync';
 import { C, FONT, common } from '../lib/theme';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
@@ -72,7 +87,7 @@ import {
   useWebPullToRefresh,
 } from './PullToRefresh';
 import { RecordEditPopup, RecordSaveValues, TaskEditPopup } from './EditPopups';
-import { Input, PickerField } from './fields';
+import { Input, PickerField, Seg } from './fields';
 import { SubjectChips } from './SubjectChips';
 import FocusScreen from './FocusScreen';
 import {
@@ -191,6 +206,15 @@ export function overdueMetaParts(t: DashTask, today: string): MetaPart[] {
   return parts.concat(taskMetaParts(t));
 }
 
+/**
+ * Web版ホームの左右2カラム判定（本人指示 2026-12-12「左右」）。
+ * 左=学習タイマーと記録一覧、右=今日のタスク。
+ * アプリ（iPhone）と狭いWeb画面は現行の1カラムのまま。
+ */
+export function homeTwoColumn(platform: string, width: number): boolean {
+  return platform === 'web' && width >= 960;
+}
+
 export default function HomeScreen() {
   const { signOut } = useAuth();
   const bottomClearance = useTabBarClearance(28);
@@ -215,7 +239,34 @@ export default function HomeScreen() {
   const [editRecord, setEditRecord] = useState<DashRecord | null>(null);
   const [editTask, setEditTask] = useState<DashTask | null>(null);
   const [focusOpen, setFocusOpen] = useState(false);
+  // 再生ボタンでタイマー位置を開く（本人指示 2026-12-12）。
+  // タイマーカードは最上部にあるため、最上部へのスクロールで見える。
+  // Web 2カラム時も左カラムのタイマーが最上部に来る。
+  const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const scrollToTimer = useCallback(() => {
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+  }, []);
+  useEffect(() => {
+    if (consumeHomeTimerScroll()) scrollToTimer();
+    const offScroll = subscribeHomeTimerScroll(() => {
+      if (consumeHomeTimerScroll()) scrollToTimer();
+    });
+    const pending = consumeHomeFlash();
+    if (pending) flash(pending);
+    const offFlash = subscribeHomeFlash((message) => {
+      if (consumeHomeFlash()) flash(message);
+    });
+    return () => {
+      offScroll();
+      offFlash();
+    };
+  }, [flash, scrollToTimer]);
   const { width: winW } = useWindowDimensions();
+  const twoCol = homeTwoColumn(Platform.OS, winW);
+  // 1カラム時（スマホ表示・アプリ版）はタスクページと同じ切り替え式:
+  // 「タスク一覧／記録」のどちらか一方を表示する（本人指示 2026-12-13）。
+  // タイマーは切り替えの上に常時表示。2カラム時は現行のまま。
+  const [homeTab, setHomeTab] = useState<'tasks' | 'records'>('tasks');
   // 計測中セッションは全画面共通の単一ストアから読む（Phase 7）
   const open = useOpenRecord();
   const session = useTimerSession();
@@ -225,14 +276,19 @@ export default function HomeScreen() {
     if (data) noteDashData(data);
   }, [data]);
 
+  // 取得の世代判定: 古い取得結果が後から届いて上書きしない
+  const fetchGateRef = useRef(createFetchGate());
   const load = useCallback(async (): Promise<boolean> => {
+    const generation = fetchGateRef.current.begin();
     // Phase 47: 表示が無いときはまずキャッシュを出してから取り直す
     // （オフライン起動でも前回のタスクが見える。取得できれば差し替わる）
     let haveData = !!dataRef.current;
     if (!haveData) {
       const c = await loadDataCache();
-      if (c) {
-        setData(c.payload);
+      // 世代が進んでいたら古いキャッシュで新しい表示を上書きしない。
+      // 保留操作も重ねる（オフライン起動で削除が復活して見えないように）
+      if (c && fetchGateRef.current.isCurrent(generation) && !dataRef.current) {
+        setData(applyWidgetPendingToData(applyPendingToData(c.payload)));
         // 案内バナーは取得が実際に失敗したときだけ出す（取得中の誤表示防止）
         haveData = true;
       }
@@ -240,16 +296,17 @@ export default function HomeScreen() {
     const fetchStartedAt = Date.now();
     try {
       const r = await fetchDataWithCache();
+      if (!fetchGateRef.current.isCurrent(generation)) return false;
       if (r.fromCache) {
         // 表示中の楽観表示（未送信の操作）は古いキャッシュで巻き戻さない
-        if (!haveData) setData(r.data);
+        if (!haveData) setData(applyWidgetPendingToData(applyPendingToData(r.data)));
         setCachedAt(r.cachedAt);
         setCacheFailure(r.failure);
         setErr('');
         return false;
       }
       // 取得開始後のローカル操作は取得結果へ重ねて巻き戻さない
-      setData(applyPendingToData(r.data));
+      setData(applyWidgetPendingToData(applyPendingToData(r.data)));
       const keptLocal = syncOpenRecord(r.data.openRecord, fetchStartedAt);
       if (keptLocal || getLastMutationAtMs() > fetchStartedAt || hasPendingAdds()) {
         // 取得開始後の操作を古い結果で消さない。
@@ -276,7 +333,7 @@ export default function HomeScreen() {
     useCallback(
       async (payload) => {
         if (payload.data) {
-          setData(applyPendingToData(payload.data));
+          setData(applyWidgetPendingToData(applyPendingToData(payload.data)));
           syncOpenRecord(payload.data.openRecord, payload.fetchedAtMs);
           setCachedAt(null);
           setCacheFailure(null);
@@ -394,13 +451,29 @@ export default function HomeScreen() {
         if (next) {
           flash('完了しました', {
             label: '元に戻す',
-            onPress: async () => {
-              await runMutation(
+            onPress: () => {
+              // 元に戻すも即時描画（通常の toggle と同じ楽観更新）
+              setData((d) =>
+                d
+                  ? {
+                      ...d,
+                      todayTasks: d.todayTasks.map((t) =>
+                        t.id === item.id ? { ...t, done: false } : t
+                      ),
+                      kadai: d.kadai.map((t) =>
+                        t.id === item.id ? { ...t, done: false } : t
+                      ),
+                    }
+                  : d
+              );
+              void runMutation(
                 'toggle',
                 { id: item.id, done: false },
                 'タスクを未完了に戻す'
-              ).catch(() => {});
-              load();
+              ).catch(() => {
+                flash('保存に失敗しました');
+                load();
+              });
             },
           });
         }
@@ -443,6 +516,9 @@ export default function HomeScreen() {
       setSel('');
       setFreeSubject('');
       const r = await startTimer({ name, materialId, material, subject, taskId });
+      // 開始送信中に停止された場合は、開始完了の表示・再取得で
+      // 計測表示を復活させない（停止側が確定させる）
+      if (!getTimerSession()) return;
       if (r.status === 'blocked' || r.status === 'failed') {
         flash(r.message || '開始に失敗しました');
         return;
@@ -459,23 +535,36 @@ export default function HomeScreen() {
 
   const startTask = useCallback(
     (item: DashTask) => {
-      void start(item.title, item.materialId, item.material, undefined, item.id);
+      // 教材・科目の解決は taskTimerStartInput（元教材が無ければタスク自体が教材）
+      const input = taskTimerStartInput(item);
+      void start(input.name, input.materialId, input.material, input.subject || undefined, input.taskId);
     },
     [start]
+  );
+
+  // ホーム内のタスク一覧（今日／遅れている）の再生: 開始と同時に
+  // タイマーカードが見える位置までスクロールする。フォーカス画面内の
+  // 再生は従来どおり startTask のまま（フォーカスの挙動は変えない）。
+  const startTaskFromList = useCallback(
+    (item: DashTask) => {
+      scrollToTimer();
+      startTask(item);
+    },
+    [scrollToTimer, startTask]
   );
 
   const startFromTimer = useCallback(() => {
     const name = sel || freeName.trim();
     if (!name) return;
     const task = sel ? data?.todayTasks.find((t) => t.title === sel) : null;
-    // Phase 33: 科目チップはフリー開始のときだけ付ける（タスク開始は教材から継承）
-    void start(
-      name,
-      task?.materialId,
-      task?.material,
-      task ? undefined : freeSubject || undefined,
-      task?.id
-    );
+    // タスク開始は taskTimerStartInput の解決（元教材が無ければタスク自体が教材）。
+    // フリー開始は科目チップの選択を使う
+    if (task) {
+      const input = taskTimerStartInput(task);
+      void start(input.name, input.materialId, input.material, input.subject || undefined, input.taskId);
+    } else {
+      void start(name, undefined, undefined, freeSubject || undefined, undefined);
+    }
   }, [data, freeName, freeSubject, sel, start]);
 
 
@@ -500,14 +589,19 @@ export default function HomeScreen() {
   const deleteRecord = useCallback(
     async (record: DashRecord) => {
       setEditRecord(null);
-      if (getOpenRecord()?.id === record.id) setOpenRecordLocal(null);
+      // 進行中記録の削除＝停止。セッション・計測中表示・門番まで
+      // 一括で止める（openRecord だけ消すとタイマーカード・
+      // ウィジェット・Live Activity が計測中のまま残る）
+      const wasOpen = clearTimerForRecord(record);
       setData((d) =>
         d
           ? {
               ...d,
               todayRecords: d.todayRecords.filter((r) => r.id !== record.id),
               openRecord:
-                d.openRecord && d.openRecord.id === record.id ? null : d.openRecord,
+                wasOpen || (d.openRecord && d.openRecord.id === record.id)
+                  ? null
+                  : d.openRecord,
             }
           : d
       );
@@ -523,15 +617,15 @@ export default function HomeScreen() {
         onPress: async () => {
           try {
             const tempId = `temp-${Date.now()}`;
-            await runMutation(
+            const started = await runMutation<{ id: string }>(
               'recordStart',
               {
                 name: record.name || '',
-                materialId: null,
+                materialId: record.materialId ?? null,
                 subject: record.subject || '',
                 tempId,
                 startedAt: record.start || nowIsoJst(),
-                material: '',
+                material: record.material || '',
               },
               '記録の復元'
             );
@@ -547,6 +641,16 @@ export default function HomeScreen() {
               },
               '記録の復元'
             );
+            // 進行中記録の復元は計測表示も戻す（他が計測中なら触らない）
+            if (wasOpen && !record.end && !getTimerSession()) {
+              setOpenRecordLocal({
+                ...record,
+                id:
+                  started.status === 'done' && started.value?.id
+                    ? started.value.id
+                    : tempId,
+              });
+            }
           } catch {
             flash('復元に失敗しました');
           }
@@ -653,9 +757,17 @@ export default function HomeScreen() {
             }
           : d
       );
-      const cur = getOpenRecord();
-      if (cur && cur.id === record.id) {
-        setOpenRecordLocal(updated.end ? null : updated);
+      if (updated.end) {
+        // 編集で終了時刻を入れたら停止と同じく全表示面を止める
+        clearTimerForRecord(record);
+      } else {
+        const cur = getOpenRecord();
+        if (cur && cur.id === record.id) {
+          setOpenRecordLocal(updated);
+        } else if (!getTimerSession()) {
+          // 終了時刻を消して再開した場合。計測中が他に無ければ採用する
+          setOpenRecordLocal(updated);
+        }
       }
       flash('記録を保存しました');
       (async () => {
@@ -743,14 +855,154 @@ export default function HomeScreen() {
   // 更新されなかった）。サーバー取得済みの一覧に同じ id があれば重複させない。
   const displayRecords = (() => {
     if (!open || !open.start) return data.todayRecords;
-    if (open.start.slice(0, 10) !== data.today) return data.todayRecords;
+    if (recordDayOfIso(open.start) !== recordTodayJst()) return data.todayRecords;
     if (data.todayRecords.some((r) => r.id === open.id)) return data.todayRecords;
     return [open, ...data.todayRecords];
   })();
 
+  const timerCard = (
+  // タイマー
+  <View style={[common.card, { marginTop: 0 }, twoCol && styles.colCard]}>
+    <GlassFill radius={26} />
+    <View style={common.cardHead}>
+      <Text style={common.cardTitle}>学習タイマー</Text>
+      <Pressable
+        style={styles.focusBtn}
+        onPress={() => setFocusOpen(true)}
+        hitSlop={6}
+        accessibilityLabel="フォーカスモード"
+      >
+        <FocusIcon />
+      </Pressable>
+    </View>
+    {session ? (
+      <View>
+        <View style={styles.tnameRow}>
+          <LiveDot size={8} />
+          <Text style={styles.tname} numberOfLines={1}>
+            {session.material && !(session.name ?? '').startsWith(session.material)
+              ? `${session.material} | ${session.name}`
+              : session.name}
+          </Text>
+          <Text style={styles.tstart}>{`${fmtTime(open?.start)} 開始`}</Text>
+        </View>
+        <SessionElapsed session={session} />
+        <View style={styles.timerBtnRow}>
+          <Btn
+            label="終了する"
+            variant="ghost"
+            onPress={() => void stop()}
+            style={{ flex: 1 }}
+          />
+        </View>
+      </View>
+    ) : (
+      <View>
+        <View style={{ marginTop: 4 }}>
+          <PickerField
+            value={selLabel}
+            options={['未選択', ...taskOptions.map((o) => o.label)]}
+            onChange={(label) => {
+              const found = taskOptions.find((o) => o.label === label);
+              setSel(found ? found.v : '');
+            }}
+          />
+        </View>
+        <Input
+          style={{ marginTop: 12 }}
+          value={freeName}
+          onChangeText={setFreeName}
+          placeholder="内容を自由入力"
+        />
+        {!sel && (
+          <View style={{ marginTop: 12 }}>
+            <Text style={styles.subjLabel}>科目（任意）</Text>
+            <View style={{ marginTop: 6 }}>
+              <SubjectChips value={freeSubject} onChange={setFreeSubject} />
+            </View>
+          </View>
+        )}
+        <Btn
+          label="はじめる"
+          variant="blue"
+          onPress={startFromTimer}
+          style={[styles.startBtn, { marginTop: 12 }]}
+        />
+      </View>
+    )}
+  </View>
+  );
+  // 遅れているタスク
+  const overdueCard = overdue.length > 0 ? (
+    <View style={[common.card, twoCol && styles.colCard, twoCol && { marginTop: 0 }]}>
+      <GlassFill radius={26} />
+      <View style={common.cardHead}>
+        <Text style={common.cardTitle}>
+          遅れているタスク（{overdue.length}件）
+        </Text>
+      </View>
+      {overdue.map((t) => (
+        <TaskRow
+          key={t.id}
+          task={t}
+          meta={overdueMetaParts(t, data.today)}
+          onToggle={toggle}
+          onStart={startTaskFromList}
+          onEdit={setEditTask}
+        />
+      ))}
+    </View>
+  ) : null;
+  const todayCard = (
+  // 今日のタスク
+  <View style={[common.card, twoCol && styles.colCard, twoCol && overdue.length === 0 && { marginTop: 0 }]}>
+    <GlassFill radius={26} />
+    <View style={common.cardHead}>
+      <Text style={common.cardTitle}>今日のタスク</Text>
+      <Text style={common.cardTotal}>
+        {doneN} / {todays.length}件
+      </Text>
+    </View>
+    {todays.length === 0 ? (
+      <Text style={common.empty}>今日のタスクはありません</Text>
+    ) : (
+      todays.map((t) => (
+        <TaskRow
+          key={t.id}
+          task={t}
+          meta={taskMetaParts(t)}
+          onToggle={toggle}
+          onStart={startTaskFromList}
+          onEdit={setEditTask}
+        />
+      ))
+    )}
+  </View>
+  );
+  const recordsCard = (
+  // 今日の記録
+  <View style={[common.card, twoCol && styles.colCard]}>
+    <GlassFill radius={26} />
+    <View style={common.cardHead}>
+      <Text style={common.cardTitle}>今日の記録</Text>
+      {data.todayRecords.length > 0 && (
+        <Text style={common.cardTotal}>合計 {fmtDurMin(recTotal)}</Text>
+      )}
+    </View>
+    {displayRecords.length === 0 ? (
+      <Text style={common.empty}>今日の記録はまだありません</Text>
+    ) : (
+      displayRecords.map((r) => (
+        <RecordRow key={r.id} record={r} onEdit={setEditRecord} />
+      ))
+    )}
+  </View>
+  );
+
   return (
     <View style={common.screen}>
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={{
           paddingBottom: bottomClearance,
           paddingTop: insets.top,
@@ -803,141 +1055,40 @@ export default function HomeScreen() {
           </View>
         )}
 
-        {/* タイマー */}
-        <View style={[common.card, { marginTop: 0 }]}>
-          <GlassFill radius={26} />
-          <View style={common.cardHead}>
-            <Text style={common.cardTitle}>学習タイマー</Text>
-            <Pressable
-              style={styles.focusBtn}
-              onPress={() => setFocusOpen(true)}
-              hitSlop={6}
-              accessibilityLabel="フォーカスモード"
-            >
-              <FocusIcon />
-            </Pressable>
-          </View>
-          {session ? (
-            <View>
-              <View style={styles.tnameRow}>
-                <LiveDot size={8} />
-                <Text style={styles.tname} numberOfLines={1}>
-                  {session.material && !(session.name ?? '').startsWith(session.material)
-                    ? `${session.material} | ${session.name}`
-                    : session.name}
-                </Text>
-                <Text style={styles.tstart}>{`${fmtTime(open?.start)} 開始`}</Text>
-              </View>
-              <SessionElapsed session={session} />
-              <View style={styles.timerBtnRow}>
-                <Btn
-                  label="終了する"
-                  variant="ghost"
-                  onPress={() => void stop()}
-                  style={{ flex: 1 }}
-                />
-              </View>
+        {twoCol ? (
+          <View style={styles.columns}>
+            <View style={styles.columnLeft}>
+              {timerCard}
+              {recordsCard}
             </View>
-          ) : (
-            <View>
-              <View style={{ marginTop: 4 }}>
-                <PickerField
-                  value={selLabel}
-                  options={['未選択', ...taskOptions.map((o) => o.label)]}
-                  onChange={(label) => {
-                    const found = taskOptions.find((o) => o.label === label);
-                    setSel(found ? found.v : '');
-                  }}
-                />
-              </View>
-              <Input
-                style={{ marginTop: 12 }}
-                value={freeName}
-                onChangeText={setFreeName}
-                placeholder="内容を自由入力"
-              />
-              {!sel && (
-                <View style={{ marginTop: 12 }}>
-                  <Text style={styles.subjLabel}>科目（任意）</Text>
-                  <View style={{ marginTop: 6 }}>
-                    <SubjectChips value={freeSubject} onChange={setFreeSubject} />
-                  </View>
-                </View>
-              )}
-              <Btn
-                label="はじめる"
-                variant="blue"
-                onPress={startFromTimer}
-                style={[styles.startBtn, { marginTop: 12 }]}
+            <View style={styles.columnRight}>
+              {overdueCard}
+              {todayCard}
+            </View>
+          </View>
+        ) : (
+          <>
+            {timerCard}
+            <View style={styles.homeSeg}>
+              <Seg
+                value={homeTab}
+                options={[
+                  ['tasks', 'タスク一覧'],
+                  ['records', '記録'],
+                ]}
+                onChange={(v) => setHomeTab(v)}
               />
             </View>
-          )}
-        </View>
-
-        {/* 遅れているタスク */}
-        {overdue.length > 0 && (
-          <View style={common.card}>
-            <GlassFill radius={26} />
-            <View style={common.cardHead}>
-              <Text style={common.cardTitle}>
-                遅れているタスク（{overdue.length}件）
-              </Text>
-            </View>
-            {overdue.map((t) => (
-              <TaskRow
-                key={t.id}
-                task={t}
-                meta={overdueMetaParts(t, data.today)}
-                onToggle={toggle}
-                onStart={startTask}
-                onEdit={setEditTask}
-              />
-            ))}
-          </View>
-        )}
-
-        {/* 今日のタスク */}
-        <View style={common.card}>
-          <GlassFill radius={26} />
-          <View style={common.cardHead}>
-            <Text style={common.cardTitle}>今日のタスク</Text>
-            <Text style={common.cardTotal}>
-              {doneN} / {todays.length}件
-            </Text>
-          </View>
-          {todays.length === 0 ? (
-            <Text style={common.empty}>今日のタスクはありません</Text>
-          ) : (
-            todays.map((t) => (
-              <TaskRow
-                key={t.id}
-                task={t}
-                meta={taskMetaParts(t)}
-                onToggle={toggle}
-                onStart={startTask}
-                onEdit={setEditTask}
-              />
-            ))
-          )}
-        </View>
-
-        {/* 今日の記録 */}
-        <View style={common.card}>
-          <GlassFill radius={26} />
-          <View style={common.cardHead}>
-            <Text style={common.cardTitle}>今日の記録</Text>
-            {data.todayRecords.length > 0 && (
-              <Text style={common.cardTotal}>合計 {fmtDurMin(recTotal)}</Text>
+            {homeTab === 'tasks' ? (
+              <>
+                {overdueCard}
+                {todayCard}
+              </>
+            ) : (
+              recordsCard
             )}
-          </View>
-          {displayRecords.length === 0 ? (
-            <Text style={common.empty}>今日の記録はまだありません</Text>
-          ) : (
-            displayRecords.map((r) => (
-              <RecordRow key={r.id} record={r} onEdit={setEditRecord} />
-            ))
-          )}
-        </View>
+          </>
+        )}
       </ScrollView>
       <WebPullRefreshIndicator
         refreshing={refreshing}
@@ -1040,6 +1191,18 @@ function RecordRow({
 
 const styles = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center', gap: 14 },
+  // Web版ホーム左右2カラム（左=タイマー+記録、右=タスク）
+  columns: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 18,
+    paddingHorizontal: 14,
+  },
+  columnLeft: { flex: 1, minWidth: 0 },
+  columnRight: { flex: 1.1, minWidth: 0 },
+  colCard: { marginHorizontal: 0, alignSelf: 'stretch' },
+  // 1カラム時の「タスク一覧／記録」切り替え（タスクページのセグメントと同形）
+  homeSeg: { marginHorizontal: 14, marginTop: 18 },
   errText: { fontFamily: FONT, color: C.red, fontSize: 14 },
   // Phase 47: キャッシュ表示中の案内帯
   offlineNotice: {

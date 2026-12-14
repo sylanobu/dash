@@ -26,11 +26,14 @@ struct ScheduleProvider: TimelineProvider {
   }
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<ScheduleEntry>) -> Void) {
+    // 即時描画: スナップショットを即返し、送信・サーバー寄せは裏で
     Task {
-      // App Group 主経路: 保留キューを流してから共有スナップショットを読む
       await WidgetActionStore.flushQueue()
-      let snap = await WidgetServer.loadForDisplay()
-      let now = Date()
+      _ = await WidgetServer.loadForDisplay()
+      WidgetCenter.shared.reloadAllTimelines()
+    }
+    let snap = DashSnapshot.load()
+    let now = Date()
       let midnight = DashSnapshot.nextMidnightJst(after: now)
     var dates: [Date] = [now]
     if let snap {
@@ -47,8 +50,7 @@ struct ScheduleProvider: TimelineProvider {
       dates.append(midnight)
       let entries = dates.sorted().prefix(32).map { ScheduleEntry(date: $0, snapshot: snap) }
       // アプリ側のリロードが届かなくても30分で取り直せるよう、ポリシーは短くする
-      completion(Timeline(entries: Array(entries), policy: .after(now.addingTimeInterval(1800))))
-    }
+    completion(Timeline(entries: Array(entries), policy: .after(now.addingTimeInterval(1800))))
   }
 }
 

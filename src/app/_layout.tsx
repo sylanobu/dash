@@ -25,6 +25,7 @@ import {
 import { loadCalendarVisibility, loadPrefs } from '../lib/prefs';
 import { fetchStatsWithCache } from '../lib/dataCache';
 import { flushOfflineQueue, requestResync } from '../lib/resync';
+import { flushClientLogQueue, reportLaunchPing } from '../lib/api';
 import { C } from '../lib/theme';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -55,6 +56,9 @@ function Gate() {
     if (!token) return;
     void (async () => {
       try {
+      // 前回までの例外報告を先に送る（報告経路の確認を兼ねて起動も1件送る）
+      reportLaunchPing();
+      await flushClientLogQueue().catch(() => {});
       await loadQueue();
       // 永続化したタイマーセッションを復元し、未送信のタイマー開始が
       // 残っていれば計測中表示へ寄せる（一時停止は廃止済みで、
@@ -64,6 +68,8 @@ function Gate() {
       await flushOfflineQueue();
       // Phase 52: 統計を先読みしてキャッシュを温める（統計タブの初回表示を即時に）
       void fetchStatsWithCache().catch(() => {});
+      // 設定読み込み前に既定値（ON）で通知を張らない
+      await loadPrefs();
       await ensureMorningNotifyPermissionOnce();
       await refreshMorningNotification();
       // Phase 46: 締切リマインダー（前日7:00）を張り直す
@@ -92,6 +98,7 @@ function Gate() {
     let lastForegroundResyncAt = 0;
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
+        void flushClientLogQueue().catch(() => {});
         if (prepareAutoRetry(true)) void flushOfflineQueue();
         const now = Date.now();
         if (now - lastForegroundResyncAt >= 30000) {

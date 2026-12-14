@@ -7,7 +7,7 @@ import {
   eventKitDelete,
   eventKitUpdate,
 } from './eventKit';
-import { QueuedReason, runMutation } from './offlineQueue';
+import { QueuedReason, queuedMessage, runMutation } from './offlineQueue';
 
 /**
  * Phase 44: カレンダー書き込みの振り分け。
@@ -27,14 +27,7 @@ export type CalWriteOutcome =
 /** キューに残ったときの表示文。オフライン表示は通信断のときだけ出す */
 export function queuedFlashText(outcome: CalWriteOutcome): string {
   if (outcome.status !== 'queued') return '';
-  switch (outcome.queuedReason.kind) {
-    case 'network':
-      return 'オフラインのため、接続が戻ったら送信します';
-    case 'server':
-      return `サーバーエラーのため、自動で再送します（${outcome.queuedReason.detail || 'サーバーエラー'}）`;
-    case 'blocked':
-      return '未送信の変更が残っています。自動で再送します';
-  }
+  return queuedMessage(outcome.queuedReason);
 }
 
 export interface CalWriteMeta {

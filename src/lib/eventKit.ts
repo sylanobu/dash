@@ -246,15 +246,20 @@ async function resolveSeriesMaster(ev: CalEvent): Promise<EkEvent> {
     new Date(center.getTime() - 370 * 24 * 3600 * 1000),
     new Date(center.getTime() + 370 * 24 * 3600 * 1000)
   );
-  const series = events.find(
+  const candidates = events.filter(
     (e) =>
       !e.isDetached &&
       !!e.recurrenceRule &&
       e.calendarId === calId &&
       e.title === ev.title
   );
-  if (!series) throw new Error('シリーズが見つかりませんでした');
-  return m.ExpoCalendarEvent.get(series.id);
+  const seriesIds = [...new Set(candidates.map((e) => e.id))];
+  if (!seriesIds.length) throw new Error('シリーズが見つかりませんでした');
+  if (seriesIds.length > 1) {
+    // 同名シリーズが複数あると特定できない。別シリーズを消すより止める
+    throw new Error('同名の繰り返し予定が複数あり、対象を特定できませんでした');
+  }
+  return m.ExpoCalendarEvent.get(seriesIds[0]);
 }
 
 // ---------- 書き込み ----------
@@ -361,14 +366,16 @@ export async function eventKitUpdate(
       await verifyUpdated(target, payload, wantCalId);
       return;
     } catch {
+      // 先に新カレンダーへ作成してから旧シリーズを消す。
+      // 逆順だと再作成失敗でシリーズ自体が失われる
+      const calendar = await m.ExpoCalendar.get(wantCalId);
+      await calendar.createEvent(details);
       const master = await resolveSeriesMaster(target);
       const first = master.getOccurrenceSync({
         instanceStartDate: parseAppDateTime(toJstIso(master.startDate as string)),
         futureEvents: true,
       });
       await first.delete();
-      const calendar = await m.ExpoCalendar.get(wantCalId);
-      await calendar.createEvent(details);
       return;
     }
   }

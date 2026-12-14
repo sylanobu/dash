@@ -181,7 +181,10 @@ export function calIdentityKey(e: CalEvent): string {
 function sameCalContent(a: CalEvent, b: CalEvent): boolean {
   return (
     a.title === b.title &&
-    a.start.slice(0, 16) === b.start.slice(0, 16) &&
+    // 終日は開始時刻の正規化が経路で揺れる（00:00 / 18:00）ため日付で比べる
+    (a.allDay && b.allDay
+      ? a.start.slice(0, 10) === b.start.slice(0, 10)
+      : a.start.slice(0, 16) === b.start.slice(0, 16)) &&
     // 終日予定の終了は経路で正規化が揺れる（当日末 / 翌日0時）ため日付で比べる
     (a.allDay && b.allDay
       ? a.end.slice(0, 10) === b.end.slice(0, 10) ||
@@ -306,6 +309,35 @@ export function registerCalPending(
   return id;
 }
 
+/** 対象イベントに一致する台帳を全て外す（キューの恒久失敗・破棄時） */
+export function unregisterCalPendingMatching(req: CalPendingRequest): void {
+  const targets = new Set<string>();
+  const hrefs = new Set<string>();
+  for (const e of req.local || []) {
+    targets.add(calIdentityKey(e));
+    hrefs.add(e.href);
+  }
+  if (req.ev) {
+    targets.add(calIdentityKey(req.ev));
+    hrefs.add(req.ev.href);
+  }
+  for (let i = pendingUpserts.length - 1; i >= 0; i--) {
+    const rest = pendingUpserts[i].events.filter(
+      (e) => !targets.has(calIdentityKey(e)) && !hrefs.has(e.href)
+    );
+    if (!rest.length) pendingUpserts.splice(i, 1);
+    else if (rest.length !== pendingUpserts[i].events.length) {
+      pendingUpserts[i] = { ...pendingUpserts[i], events: rest };
+    }
+  }
+  for (let i = pendingDeletes.length - 1; i >= 0; i--) {
+    const d = pendingDeletes[i];
+    for (const k of Array.from(d.keys)) if (targets.has(k)) d.keys.delete(k);
+    for (const h of Array.from(d.hrefs)) if (hrefs.has(h)) d.hrefs.delete(h);
+    if (!d.keys.size && !d.hrefs.size) pendingDeletes.splice(i, 1);
+  }
+}
+
 /** 保存リクエストの失敗時: 台帳から外す（表示の巻き戻しは呼び出し側） */
 export function unregisterCalPending(id: number): void {
   for (let i = pendingUpserts.length - 1; i >= 0; i--) {
@@ -370,8 +402,12 @@ function mergeRange(
   to: string
 ): CalEvent[] {
   const fresh = dedupeFreshEvents(freshIn);
+  // 終日は日付単位で照合する（楽観 temp の 00:00 開始と実イベントの
+  // 18:00 開始が一致せず複製表示になるのを防ぐ）
   const key = (e: CalEvent) =>
-    `${e.title}|${e.start.slice(0, 16)}|${e.end.slice(0, 16)}`;
+    e.allDay
+      ? `${e.title}|allday|${e.start.slice(0, 10)}`
+      : `${e.title}|${e.start.slice(0, 16)}|${e.end.slice(0, 16)}`;
   prunePending(Date.now());
 
   // Phase 12: 削除 tombstone の照合。サーバー結果にまだ残っている対象は

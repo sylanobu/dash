@@ -1,6 +1,6 @@
 import type { CalEvent, DashData, DashRecord } from './api';
 import { sortTasksForDisplay } from './api';
-import { todayJst } from './date';
+import { taskTodayJst } from './date';
 import { isLifeBlock, toIsoLocal } from './lifeBlocks';
 import type { TimerSession } from './timerSessionPlan';
 
@@ -240,7 +240,10 @@ export function timerSnapFromRecord(
     materialName: rec.material || rec.name || '学習',
     name: rec.name || '学習',
     materialId: rec.materialId ?? null,
-    material: rec.material || '',
+    // タスク自体が教材の記録は教材名＝記録名。ウィジェットのタイマー
+    // 表示で同じ名前が2行に重ならないよう教材側は空にする
+    // （教材名は materialName に残る）
+    material: rec.material && rec.material !== rec.name ? rec.material : '',
     subject: rec.subject || '',
     segmentStartedAtEpochMs: ms,
     accumulatedMs: 0,
@@ -259,7 +262,13 @@ export function timerSnapFromSession(
     materialName: session.material || session.name || '学習',
     name: session.name || '',
     materialId: session.materialId,
-    material: session.material,
+    // タスク自体が教材のセッションは教材名＝タスク名。ウィジェットの
+    // タイマー表示で同じ名前が2行に重ならないよう教材側は空にする
+    // （セッション側の教材名は保持し、取り込み時に復元する）
+    material:
+      session.material && session.material !== session.name
+        ? session.material
+        : '',
     subject: session.subject,
     segmentStartedAtEpochMs: session.segmentStartedAtMs,
     accumulatedMs: session.accumulatedMs,
@@ -289,7 +298,12 @@ export function taskIdForRecord(
 ): string | undefined {
   if (!data || !rec) return undefined;
   const hit = data.todayTasks.find(
-    (t) => t.title === rec.name && (t.materialId ?? null) === (rec.materialId ?? null)
+    (t) =>
+      t.title === rec.name &&
+      // 元教材が無いタスクはタスク自体が教材になるため、記録の教材 ID
+      // がタスク ID と一致する場合も同じタスクとみなす
+      ((t.materialId ?? null) === (rec.materialId ?? null) ||
+        t.id === rec.materialId)
   );
   return hit?.id;
 }
@@ -313,7 +327,7 @@ export function buildWidgetSnapshot(
   tomorrowEvents: WidgetEventSnap[] = [],
   dayAfterEvents: WidgetEventSnap[] = []
 ): WidgetSnapshot {
-  const today = data?.today ?? todayJst();
+  const today = data?.today ?? taskTodayJst();
   const records = data?.todayRecords ?? [];
   // Phase 48: 実績は記録DBのセッションから数える（目安ベースの旧 doneMinutes とは別）
   const actualMinutesToday = Math.round(
@@ -327,21 +341,32 @@ export function buildWidgetSnapshot(
         )
         .reduce((s, r) => s + recordMinutes(r), 0)
     );
-  // 表示順はアプリ一覧と同じ規則: 未完了を名前順で上に、完了済みは下
-  const tasks: WidgetTaskSnap[] = sortTasksForDisplay(data?.todayTasks ?? [])
-    .slice(0, 30)
-    .map((t) => ({
-      id: t.id,
-      title: t.title,
-      est: t.est ?? 0,
-      done: t.done,
-      materialId: t.materialId ?? null,
-      material: t.material || t.parent || '',
-      subject: t.subject || '',
-      overdue: !t.done && !!t.date && t.date < today,
-      elapsedMinutes: taskElapsed(t.title, t.materialId ?? null),
-    }));
-  const remaining = tasks.filter((t) => !t.done);
+  // 表示順はアプリ一覧と同じ規則: 未完了を名前順で上に、完了済みは下。
+  // 一覧は30件までだが、残件数・バッジ・目安合計は全件で数える
+  // （30件で切ると40件の日はバッジが30で止まってしまう）。
+  const allTasks: WidgetTaskSnap[] = sortTasksForDisplay(
+    data?.todayTasks ?? []
+  ).map((t) => {
+      // 元教材が無ければタスク自体が教材になる（記録作成時の解決と
+      // そろえる。親ページは教材ではないため付けない。フリータスクも
+      // 同じ。一覧の教材表示は従来どおり親名を出すため material は
+      // 変えず、教材 ID だけ寄せる）
+      const effMaterialId =
+        t.materialId ?? (t.id && !t.id.startsWith('temp-') ? t.id : null);
+      return {
+        id: t.id,
+        title: t.title,
+        est: t.est ?? 0,
+        done: t.done,
+        materialId: effMaterialId,
+        material: t.material || t.parent || '',
+        subject: t.subject || '',
+        overdue: !t.done && !!t.date && t.date < today,
+        elapsedMinutes: taskElapsed(t.title, effMaterialId),
+      };
+    });
+  const tasks = allTasks.slice(0, 30);
+  const remaining = allTasks.filter((t) => !t.done);
   const sum = (xs: WidgetTaskSnap[]) => xs.reduce((s, t) => s + (t.est || 0), 0);
   // 直近の完了: そのタスクの最後の記録の終了時刻が新しい順
   const lastEndFor = (title: string, materialId: string | null): number =>
@@ -350,7 +375,7 @@ export function buildWidgetSnapshot(
         (r) => r.name === title && (r.materialId ?? null) === (materialId ?? null) && r.end
       )
       .reduce((m, r) => Math.max(m, Date.parse(r.end as string) || 0), 0);
-  const recentCompleted: WidgetRecentCompleted[] = tasks
+  const recentCompleted: WidgetRecentCompleted[] = allTasks
     .filter((t) => t.done)
     .sort(
       (a, b) =>
@@ -381,9 +406,9 @@ export function buildWidgetSnapshot(
     tasks,
     remainingCount: remaining.length,
     remainingMinutes: sum(remaining),
-    totalMinutes: sum(tasks),
-    doneMinutes: sum(tasks.filter((t) => t.done)),
-    doneCount: tasks.filter((t) => t.done).length,
+    totalMinutes: sum(allTasks),
+    doneMinutes: sum(allTasks.filter((t) => t.done)),
+    doneCount: allTasks.filter((t) => t.done).length,
     actualMinutesToday,
     hasActualMinutes: data !== null,
     recentCompleted,

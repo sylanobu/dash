@@ -86,7 +86,8 @@ export function deadlineNotificationPlan(
   tasks: DeadlineTaskLike[],
   nowMs: number
 ): DeadlinePlanItem[] {
-  const today = jstYmd(nowMs);
+  // タスクの「今日」は午前3時切り替え（深夜0〜3時は前日基準で「明日」を数える）
+  const today = jstYmd(nowMs - 3 * 3600 * 1000);
   const tomorrow = addDaysYmd(today, 1);
   const lastDay = addDaysYmd(today, DEADLINE_WINDOW_DAYS);
   const byDue = new Map<string, DeadlineTaskLike[]>();
@@ -107,9 +108,12 @@ export function deadlineNotificationPlan(
     let fireAt = jstSevenAmMs(addDaysYmd(due, -1));
     if (fireAt <= nowMs) {
       // 前日 7:00 を過ぎているのは締切が明日の場合だけ（それ以外は未来）。
-      // その場合は60秒後に1回出す。identifier が同じなので張り直しで増えない。
       if (due !== tomorrow) continue;
-      fireAt = nowMs + 60000;
+      // 深夜0〜3時は「明日」=暦日の今日が締切。深夜に鳴らさず
+      // その日の7:00に寄せる。それ以降は60秒後に1回出す
+      // （張り直しでの先送り・重複は署名側で防ぐ）。
+      const todaySeven = jstSevenAmMs(jstYmd(nowMs));
+      fireAt = todaySeven > nowMs ? todaySeven : nowMs + 60000;
     }
     items.push({
       identifier: `dash-deadline-${due}`,

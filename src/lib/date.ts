@@ -5,6 +5,34 @@ export function pad(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+/** 学習日の切り替え時刻（午前3時。ユーザー指示 2026-12-13）。
+ * 深夜0〜3時は前日として扱う。記録・統計だけでなく、タスクの「今日」
+ * （ホーム・課題・ウィジェット・バッジ・締切判定）とヘッダーの日付表示も
+ * 同じ基準。暦日のままなのはカレンダー予定と試験カウントダウンだけ。 */
+export const RECORD_DAY_CUTOFF_HOUR = 3;
+
+/** epoch ms → 記録日（午前3時切り替えの YYYY-MM-DD） */
+export function recordDayOfMs(ms: number): string {
+  const d = new Date(ms + (9 - RECORD_DAY_CUTOFF_HOUR) * 3600 * 1000);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
+/** ISO 文字列 → 記録日。解釈できなければ '' */
+export function recordDayOfIso(iso: string | null | undefined): string {
+  const ms = Date.parse(iso || '');
+  return Number.isFinite(ms) ? recordDayOfMs(ms) : '';
+}
+
+/** 現在の記録日（午前3時切り替え） */
+export function recordTodayJst(): string {
+  return recordDayOfMs(Date.now());
+}
+
+/** タスクの「今日」（午前3時切り替え。記録日と同一基準） */
+export function taskTodayJst(): string {
+  return recordDayOfMs(Date.now());
+}
+
 export function todayJst(): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Tokyo',

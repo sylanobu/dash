@@ -5,6 +5,7 @@ import {
   clearTimerSession,
   getOpenRecord,
   getTimerSession,
+  noteRecordStopped,
   setTimerSession,
   updateTimerSession,
 } from './timerStore';
@@ -86,6 +87,8 @@ async function sendStart(
       name: session.name,
       materialId: session.materialId,
       subject: session.subject,
+      // Worker が科目をタスクから引き直す保険（科目が欠けた場合用）
+      ...(session.taskId ? { taskId: session.taskId } : {}),
       tempId: session.recordId,
       startedAt: isoJstFromEpochMs(session.segmentStartedAtMs),
       material: session.material,
@@ -95,10 +98,15 @@ async function sendStart(
   if (r.status === 'queued') return { queued: true, queuedReason: r.queuedReason };
   if (r.value?.id) {
     const current = getTimerSession();
-    if (current) {
+    if (current?.recordId === session.recordId) {
       updateTimerSession(
         withRecordId(current, session.recordId, r.value.id, Date.now())
       );
+    } else {
+      // 開始送信中に停止（または次の開始への置き換え）が起きた。
+      // 実IDでも終了済みとして記録し、開始完了後の再取得で
+      // 計測表示が復活しないようにする（停止送信は後ろに並んでいる）。
+      noteRecordStopped(r.value.id, Date.now());
     }
   }
   return { queued: false };
@@ -119,14 +127,25 @@ async function sendStop(
     : { queued: false };
 }
 
+/**
+ * 開始が同期的にブロックされる場合のメッセージ（開始できる場合は null）。
+ * 課題タブの再生が、送信完了を待たずにホーム移動の可否を
+ * 押した瞬間に判定するために使う（即時描画）。
+ */
+export function timerStartBlockMessage(): string | null {
+  const existing = getTimerSession();
+  if (existing?.state === 'running' || getOpenRecord()) {
+    return '計測中です。止めてから開始してください';
+  }
+  return null;
+}
+
 /** タイマーを開始する（セッションがある間は開始しない） */
 export function startTimer(input: TimerStartInput): Promise<TimerOpResult> {
   const existing = getTimerSession();
-  if (existing?.state === 'running' || getOpenRecord()) {
-    return Promise.resolve({
-      status: 'blocked',
-      message: '計測中です。止めてから開始してください',
-    });
+  const blocked = timerStartBlockMessage();
+  if (blocked) {
+    return Promise.resolve({ status: 'blocked', message: blocked });
   }
   if (existing?.state === 'paused') {
     // 一時停止は廃止済み。過去データの一時停止セッションは再開として扱う
@@ -228,7 +247,11 @@ export function resumeLegacyPausedIfNeeded(): Promise<void> {
   return enqueueSend(async () => {
     const session = getTimerSession();
     if (!session || session.state !== 'running') return;
-    if (!session.recordId.startsWith('temp-legacy-')) return;
+    if (
+      typeof session.recordId !== 'string' ||
+      !session.recordId.startsWith('temp-legacy-')
+    )
+      return;
     try {
       await sendStart(session, 'タイマー再開');
     } catch {

@@ -143,9 +143,12 @@ struct DashSnapshot: Codable {
       return "学習"
     }
 
-    /// 題名の教材側（無ければ空）
+    /// 題名の教材側（無ければ空）。タスク自体が教材のとき教材名＝
+    /// タスク名になるため、内容側と重なる場合は空にする
     var materialText: String {
-      if let material, !material.isEmpty { return material }
+      if let material, !material.isEmpty, !(name ?? "").hasPrefix(material) {
+        return material
+      }
       return ""
     }
 
@@ -421,7 +424,7 @@ struct DashSnapshot: Codable {
 
   /// スナップショットの日付が表示日の JST 日付と違う（古い数字を出さない）
   func isStale(on date: Date) -> Bool {
-    self.date != DashSnapshot.jstDateString(date)
+    self.date != DashSnapshot.taskDayString(date)
   }
 
   /// 表示名「教材│内容」（教材名が先頭。並び順のキー）
@@ -457,6 +460,12 @@ struct DashSnapshot: Codable {
     remainingMinutesValue = Double(tasks.filter { !$0.done }.reduce(0) { $0 + $1.est })
     totalMinutesValue = Double(tasks.reduce(0) { $0 + $1.est })
     doneMinutesValue = Double(tasks.filter { $0.done }.reduce(0) { $0 + $1.est })
+  }
+
+  /// 学習日（午前3時切り替え。深夜0〜3時は前日）。タスク表示の「今日」判定用。
+  /// 試験カウントダウンと締切日指定は暦日（jstDateString）のまま。
+  static func taskDayString(_ date: Date) -> String {
+    jstDateString(date.addingTimeInterval(-3 * 3600))
   }
 
   static func jstDateString(_ date: Date) -> String {
@@ -617,7 +626,7 @@ struct DashSnapshot: Codable {
     }
     var snap = DashSnapshot(
       version: 3,
-      date: jstDateString(now),
+      date: taskDayString(now),
       updatedAtEpochMs: now.timeIntervalSince1970 * 1000,
       tasks: [
         task("s1", "場合の数 1-5", "青チャートIA", true, elapsed: 28),

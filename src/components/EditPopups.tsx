@@ -5,7 +5,7 @@ import {
   DashTask,
   taskLabel,
 } from '../lib/api';
-import { runMutation } from '../lib/offlineQueue';
+import { queuedMessage, runMutation } from '../lib/offlineQueue';
 import { errorReason } from '../lib/errors';
 import { C, FONT } from '../lib/theme';
 import { DateField, Fld, Input, Popup, TimeField } from './fields';
@@ -158,7 +158,7 @@ function TaskEditForm({
       );
       onDone(
         r.status === 'queued'
-          ? 'オフラインのため、接続が戻ったら送信します'
+          ? queuedMessage(r.queuedReason)
           : `${date} に移しました`
       );
     } catch {
@@ -176,7 +176,7 @@ function TaskEditForm({
       const r = await runMutation('taskDelete', { id: task.id }, 'タスクの削除');
       onDone(
         r.status === 'queued'
-          ? 'オフラインのため、接続が戻ったら送信します'
+          ? queuedMessage(r.queuedReason)
           : '削除しました'
       );
     } catch {
@@ -304,7 +304,7 @@ function RecordEditForm({
       );
       onDone(
         r.status === 'queued'
-          ? 'オフラインのため、接続が戻ったら送信します'
+          ? queuedMessage(r.queuedReason)
           : '記録を保存しました'
       );
     } catch (e) {
@@ -326,7 +326,7 @@ function RecordEditForm({
       );
       onDone(
         r.status === 'queued'
-          ? 'オフラインのため、接続が戻ったら送信します'
+          ? queuedMessage(r.queuedReason)
           : '記録を削除しました'
       );
     } catch (e) {

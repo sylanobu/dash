@@ -29,7 +29,44 @@ let session: TimerSession | null = null;
 let synced = false;
 /** ローカルのタイマー操作（開始・終了・ID確定）が最後に起きた時刻 */
 let lastLocalTimerChangeAtMs = 0;
+/**
+ * ローカル（アプリ／ウィジェット／LA）で終了済みの記録IDと終了時刻。
+ * サーバーの停止が未着の再取得結果（openRecord 計測中）や、古い
+ * スナップショットの取り込みで計測表示が復活しないための門番。
+ * サーバー真値が停止に追いつけば自然に不要になるため30分で失効する。
+ */
+const stoppedRecords = new Map<string, number>();
+const STOPPED_TTL_MS = 30 * 60 * 1000;
 const listeners = new Set<() => void>();
+
+export function getLastLocalTimerChangeAtMs(): number {
+  return lastLocalTimerChangeAtMs;
+}
+
+export function noteRecordStopped(recordId: string | null | undefined, atMs: number): void {
+  if (!recordId) return;
+  stoppedRecords.set(recordId, atMs);
+  for (const [id, at] of stoppedRecords) {
+    if (atMs - at > STOPPED_TTL_MS) stoppedRecords.delete(id);
+  }
+}
+
+/** 終了済み門番から外す（編集で終了時刻を空に戻して再開した場合） */
+export function forgetRecordStopped(recordId: string | null | undefined): void {
+  if (!recordId) return;
+  stoppedRecords.delete(recordId);
+}
+
+export function isRecordStopped(recordId: string | null | undefined): boolean {
+  if (!recordId) return false;
+  const at = stoppedRecords.get(recordId);
+  if (at == null) return false;
+  if (Date.now() - at > STOPPED_TTL_MS) {
+    stoppedRecords.delete(recordId);
+    return false;
+  }
+  return true;
+}
 
 const SESSION_KEY = 'dash_timer_session_v1';
 
@@ -62,9 +99,42 @@ export function getTimerSession(): TimerSession | null {
   return session;
 }
 
+/** updatedAtMs 以外が同じセッションか（無意味な再描画・同期ループ防止） */
+function sameSessionContent(
+  a: TimerSession | null,
+  b: TimerSession | null
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.state === b.state &&
+    a.recordId === b.recordId &&
+    a.name === b.name &&
+    a.materialId === b.materialId &&
+    a.material === b.material &&
+    a.subject === b.subject &&
+    (a.taskId ?? null) === (b.taskId ?? null) &&
+    a.segmentStartedAtMs === b.segmentStartedAtMs &&
+    a.accumulatedMs === b.accumulatedMs &&
+    a.firstStartedAtMs === b.firstStartedAtMs &&
+    (a.pausedAtMs ?? null) === (b.pausedAtMs ?? null)
+  );
+}
+
 /** セッションを設定する（null で消去）。計測中表示も連動させる */
 export function setTimerSession(next: TimerSession | null, local = false): void {
   if (local) lastLocalTimerChangeAtMs = Date.now();
+  // ローカルで終了済みの記録を、古い取得結果・スナップショット取り込みで
+  // 復活させない（ローカル開始は新しい一時IDのため影響しない）
+  if (!local && next?.state === 'running' && isRecordStopped(next.recordId)) {
+    return;
+  }
+  // 内容が同じ（updatedAtMs だけ進んだ）場合は emit しない。
+  // スナップショット適用→再書き込み→再適用の同期ループを断つため。
+  if (next && session && sameSessionContent(session, next)) {
+    session = { ...session, updatedAtMs: next.updatedAtMs };
+    return;
+  }
   session = next;
   if (next?.state === 'running') {
     openRecord = recordFromSession(next);
@@ -82,8 +152,48 @@ export function updateTimerSession(next: TimerSession): void {
   setTimerSession(next, true);
 }
 
+/**
+ * 記録の削除・編集終了で計測を止める（2026-12-14 本人報告
+ * 「記録欄から進行中の記録削除しても全然とまらない」）。
+ * 対象記録が現在のセッション／計測中記録と同一作業なら、セッションと
+ * 計測中表示を消し、終了済み門番へ入れて再取得・スナップショット
+ * 取り込みで復活しないようにする。止めたら true。
+ * 一時IDセッションと実ID記録の食い違いは名前＋教材で照合する。
+ */
+export function clearTimerForRecord(rec: DashRecord): boolean {
+  // 一時IDセッションとの照合は名前＋教材に加え区間開始の近さも要る。
+  // 同じタスクの過去区間（閉じ済み）を消しただけで現在の計測を
+  // 止めてしまわないため。
+  const recStartMs = rec.start ? Date.parse(rec.start) : NaN;
+  const tempMatch =
+    session != null &&
+    typeof session.recordId === 'string' &&
+    session.recordId.startsWith('temp-') &&
+    sessionMatchesRecord(session, rec) &&
+    !Number.isNaN(recStartMs) &&
+    Math.abs(session.segmentStartedAtMs - recStartMs) < 5 * 60000;
+  const matches =
+    (session != null && session.recordId === rec.id) ||
+    tempMatch ||
+    (openRecord != null && openRecord.id === rec.id);
+  if (!matches) return false;
+  const nowMs = Date.now();
+  lastLocalTimerChangeAtMs = nowMs;
+  noteRecordStopped(rec.id, nowMs);
+  noteRecordStopped(session?.recordId, nowMs);
+  noteRecordStopped(openRecord?.id, nowMs);
+  session = null;
+  openRecord = null;
+  persistSession();
+  emit();
+  return true;
+}
+
 export function clearTimerSession(local = false): void {
-  if (local) lastLocalTimerChangeAtMs = Date.now();
+  if (local) {
+    lastLocalTimerChangeAtMs = Date.now();
+    noteRecordStopped(session?.recordId ?? openRecord?.id, lastLocalTimerChangeAtMs);
+  }
   if (!session && !openRecord) return;
   session = null;
   openRecord = null;
@@ -184,6 +294,28 @@ export function syncOpenRecord(
     emit();
     return true;
   }
+  // ローカルで終了済みの記録は、サーバーの停止が未着の取得結果でも
+  // 復活させない（ウィジェット/LA停止直後の再取得など）。停止が
+  // サーバーへ届けば次の取得で openRecord が消えるため、取り直しを促す。
+  if (rec && isRecordStopped(rec.id)) {
+    // セッションが一時IDのままの場合も同一記録として消す。実ID完全一致
+    // だけでは、ウィジェット開始（temp）直後の停止が実IDの再取得で
+    // 復活する（スナップショット取り込みが日付跨ぎ等で効かない経路）。
+    if (
+      session &&
+      (session.recordId === rec.id ||
+        isRecordStopped(session.recordId) ||
+        (typeof session.recordId === 'string' &&
+          session.recordId.startsWith('temp-') &&
+          sessionMatchesRecord(session, rec)))
+    ) {
+      session = null;
+      persistSession();
+    }
+    openRecord = null;
+    emit();
+    return true;
+  }
   if (rec) {
     openRecord = rec;
     session = sessionFromOpenRecord(session, rec, Date.now());
@@ -193,7 +325,8 @@ export function syncOpenRecord(
   }
   if (session?.state === 'running') {
     const keepLocal =
-      session.recordId.startsWith('temp-') ||
+      (typeof session.recordId === 'string' &&
+        session.recordId.startsWith('temp-')) ||
       (fetchStartedAtMs != null
         ? lastLocalTimerChangeAtMs >= fetchStartedAtMs
         : Date.now() - lastLocalTimerChangeAtMs < 15000);

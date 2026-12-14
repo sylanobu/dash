@@ -27,6 +27,12 @@ import {
   todayJst,
 } from '../lib/date';
 import { isLifeBlock } from '../lib/lifeBlocks';
+
+/** 予定色（#RRGGBB）を正規化。取れなければ青（色分けの軸はカレンダー色） */
+function calColorOf(color: string | undefined): string {
+  const m = /^#([0-9a-fA-F]{6})/.exec((color || '').trim());
+  return m ? `#${m[1]}` : C.blue;
+}
 import {
   effectiveHiddenNames,
   useHiddenCalendars,
@@ -221,7 +227,9 @@ function WeekMini({
                   key={i}
                   style={[
                     styles.wkBar,
-                    isLifeBlock(ev) && styles.wkBarLife,
+                    isLifeBlock(ev)
+                      ? styles.wkBarLife
+                      : { backgroundColor: calColorOf(ev.color) },
                     { top, height },
                   ]}
                 />
@@ -497,6 +505,16 @@ export default function CalendarScreen() {
                           style={styles.evRow}
                           onPress={() => openEdit(ev)}
                         >
+                          <View
+                            style={[
+                              styles.evColorBar,
+                              {
+                                backgroundColor: life
+                                  ? 'rgba(90,100,117,0.35)'
+                                  : calColorOf(ev.color),
+                              },
+                            ]}
+                          />
                           <Text style={[styles.evTime, life && styles.evTimeLife]}>
                             {evTimeLabel(ev)}
                           </Text>
@@ -761,7 +779,9 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   // 生活ブロックのミニバー: slate の淡色（通常予定より弱く）
-  wkBarLife: { backgroundColor: 'rgba(90,100,117,0.38)' },
+  wkBarLife: { backgroundColor: 'rgba(90,100,117,0.28)' },
+  // 週リスト行の色バー: 通常予定はカレンダー色、生活ブロックは無彩色
+  evColorBar: { width: 3.5, borderRadius: 2, alignSelf: 'stretch' },
   // 生活ブロックの週リスト行: 全体を slate/faint に落とす
   evTimeLife: { color: C.faint },
   evTitleLife: { color: C.slate, fontWeight: '500' },

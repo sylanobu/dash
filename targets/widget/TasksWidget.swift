@@ -27,22 +27,27 @@ struct DashProvider: TimelineProvider {
   }
 
   func getTimeline(in context: Context, completion: @escaping (Timeline<DashEntry>) -> Void) {
+    // 即時描画: 共有スナップショットをそのまま即返し、保留キューの
+    // 送信とサーバー寄せは裏で行ってから再読込する。送信完了まで
+    // タイムラインを返さないと、操作直後の表示が古いまま固まる
+    // （2026-12-14 本人報告「アプリ開かなきゃ正常」）。
     Task {
-      // App Group 主経路: 保留キューを流してから共有スナップショットを読む
-      // （古い・無いときだけサーバー取得へ落とす）
       await WidgetActionStore.flushQueue()
-      let snap = await WidgetServer.loadForDisplay()
-      let now = Date()
-      let midnight = DashSnapshot.nextMidnightJst(after: now)
-      // 深夜0時のエントリで日付切替（古い表示への遷移）を効かせる
+      _ = await WidgetServer.loadForDisplay()
+      WidgetCenter.shared.reloadAllTimelines()
+    }
+    let snap = DashSnapshot.load()
+    let now = Date()
+      // 学習日は午前3時切り替え。次の3時のエントリで日付切替を効かせる
+      let midnight = DashSnapshot.nextMidnightJst(after: now.addingTimeInterval(-3 * 3600))
+        .addingTimeInterval(3 * 3600)
       let entries = [
         DashEntry(date: now, snapshot: snap),
         DashEntry(date: midnight, snapshot: snap),
       ]
       // アプリ側のリロードが届かなくても30分で取り直せるよう、ポリシーは短くする
-      // （深夜0時のエントリで日付切替は維持）
-      completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(1800))))
-    }
+      // （午前3時のエントリで日付切替は維持）
+    completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(1800))))
   }
 }
 

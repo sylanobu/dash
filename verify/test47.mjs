@@ -148,17 +148,17 @@ assert(
   resolveFetch({ ok: false, error: { status: 500 } }, cache, isAuth).kind === 'cache'
 );
 
-// 案内文
+// 案内文（通信断のときだけ「通信できない」と出し、自動再取得を明示する）
 const sameDay = offlineNoticeText(Date.parse('2026-12-08T09:30:00+09:00'), '2026-12-08');
 assert(
   '同日は時刻のみ',
-  sameDay === 'オフラインのため前回のデータを表示しています（09:30時点）',
+  sameDay === '通信できないため前回のデータを表示しています（09:30時点）・自動で再取得します',
   sameDay
 );
 const prevDay = offlineNoticeText(Date.parse('2026-12-07T21:05:00+09:00'), '2026-12-08');
 assert(
   '前日は日付つき',
-  prevDay === 'オフラインのため前回のデータを表示しています（12月7日 21:05時点）',
+  prevDay === '通信できないため前回のデータを表示しています（12月7日 21:05時点）・自動で再取得します',
   prevDay
 );
 

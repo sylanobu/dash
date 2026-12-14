@@ -783,7 +783,7 @@ export default function SettingsScreen() {
  * 試験カウントダウン設定（Phase 49: 複数化）。
  * 試験を行リストで持ち、行タップでその場編集（保存ボタンなし、名前は
  * 入力確定で保存・日付は選択即保存）。ウィジェットには一番近い未終了の
- * 試験が出る。下に小ウィジェット風プレビューを置き、編集が即反映される。
+ * 試験が出る（ウィジェットプレビューは本人指示 2026-12-13 で削除）。
  */
 function ExamCountdownCard({ flash }: { flash: (msg: string) => void }) {
   const exams = useExamList();
@@ -827,12 +827,7 @@ function ExamCountdownCard({ flash }: { flash: (msg: string) => void }) {
   const daysLabel = (days: number) =>
     days > 0 ? `あと${days}日` : days === 0 ? '当日' : '終了';
 
-  // プレビューは編集中の名前下書きも反映する
-  const effective = exams.map((e) =>
-    e.id === editingId ? { ...e, name: draftName.trim() || e.name } : e
-  );
-  const nearest = nearestExamItem(effective, today);
-  const nearestDays = daysBetween(today, nearest.date);
+  const nearest = nearestExamItem(exams, today);
 
   return (
     <View style={[common.card, { marginTop: 14 }]}>
@@ -935,14 +930,6 @@ function ExamCountdownCard({ flash }: { flash: (msg: string) => void }) {
         );
       })}
 
-      <Text style={styles.examPreviewLabel}>ウィジェット表示</Text>
-      <View style={styles.examPreview}>
-        <Text style={styles.examPreviewName} numberOfLines={1}>
-          {nearest.name}
-        </Text>
-        <Text style={styles.examPreviewDays}>{daysLabel(nearestDays)}</Text>
-        <Text style={styles.examPreviewDate}>{fmtDateJa(nearest.date)}</Text>
-      </View>
     </View>
   );
 }
@@ -1050,37 +1037,5 @@ const styles = StyleSheet.create({
     color: C.blue,
     paddingVertical: 4,
     paddingHorizontal: 4,
-  },
-  examPreviewLabel: {
-    fontFamily: FONT,
-    fontSize: 11,
-    color: C.faint,
-    marginTop: 16,
-  },
-  examPreview: {
-    marginTop: 6,
-    width: 158,
-    height: 158,
-    backgroundColor: C.glassHi,
-    borderWidth: 1,
-    borderColor: 'rgba(20,24,32,0.08)',
-    borderRadius: 22,
-    padding: 12,
-    justifyContent: 'center',
-  },
-  examPreviewName: { fontFamily: FONT, fontSize: 13, color: C.slate },
-  examPreviewDays: {
-    fontFamily: FONT,
-    fontSize: 34,
-    fontWeight: '700',
-    color: C.ink,
-    lineHeight: 40,
-    fontVariant: ['tabular-nums'],
-  },
-  examPreviewDate: {
-    fontFamily: FONT,
-    fontSize: 12,
-    color: C.faint,
-    marginTop: 4,
   },
 });

@@ -18,7 +18,7 @@ export interface TimerSession {
   name: string;
   materialId: string | null;
   material: string;
-  /** 記録自身の科目（タスク開始は ""＝教材から継承） */
+  /** 記録自身の科目（タスク開始はタスクの科目を写す。フリー開始は選択科目） */
   subject: string;
   /** タスク開始タイマーのタスク ID */
   taskId?: string;
@@ -40,6 +40,42 @@ export interface TimerStartInput {
   material?: string;
   subject?: string;
   taskId?: string;
+}
+
+/** タスクからタイマーを開始するときの元情報（DashTask の部分集合） */
+export interface TaskStartSource {
+  id: string;
+  title: string;
+  materialId: string | null;
+  material: string;
+  parentId?: string | null;
+  parent?: string;
+  subject: string;
+}
+
+/**
+ * タスク開始時の教材・科目解決（2026-12-11 本人訂正）:
+ * - 元教材があればそれを教材に（最上位の教材ページ）
+ * - 無ければタスク自体を教材に付ける（親ページは教材ではないため
+ *   付けない）。教材名はタスク名になり、表示は「タスク名│内容」相当
+ *   （名前が教材名で始まるため表示側で畳まれ、タスク名だけが出る）。
+ *   フリータスクも同じくタスク自体を付ける（表示はタスク名のままで、
+ *   教材別集計で未判定にならない）。
+ * - サーバー未作成の一時タスク（temp-）は教材なしのまま
+ *   （実 ID が無いため付けられない）
+ * - 科目はタスクの科目をそのまま写す
+ * Worker の resolveStartLink と同じ規則（Worker は taskId から引き直す保険も持つ）。
+ */
+export function taskTimerStartInput(task: TaskStartSource): TimerStartInput {
+  const selfAsMaterial =
+    !task.materialId && !!task.id && !task.id.startsWith('temp-');
+  return {
+    name: task.title,
+    materialId: task.materialId ?? (selfAsMaterial ? task.id : null),
+    material: task.material || (selfAsMaterial ? task.title : '') || '',
+    subject: task.subject || '',
+    taskId: task.id,
+  };
 }
 
 export function newTimerSession(
@@ -162,7 +198,9 @@ export function sessionFromOpenRecord(
   return {
     state: 'running',
     recordId: rec.id,
-    name: rec.name,
+    // 名前なし記録（ウィジェット保留アクション経由等）でも表示側が
+    // startsWith で落ちないよう、必ず文字列に寄せる
+    name: rec.name || '',
     materialId: rec.materialId ?? null,
     material: rec.material || '',
     subject: rec.subject || '',
@@ -177,7 +215,7 @@ export function sessionFromOpenRecord(
 export function recordFromSession(session: TimerSession): DashRecord {
   return {
     id: session.recordId,
-    name: session.name,
+    name: session.name || '',
     start: isoJstFromEpochMs(session.segmentStartedAtMs),
     end: null,
     memo: '',

@@ -88,6 +88,25 @@ export function parsePendingActions(
   }
 }
 
+/**
+ * ウィジェット側の保留トグルをタスク一覧へ重ねる（純粋ロジック）。
+ * ウィジェットでチェックして即アプリを開いたとき、キャッシュや
+ * サーバー取得（保留がまだ送信されていない）が未チェックのまま
+ * 描画されて巻き戻って見えるのを防ぐ。同一タスクは最後の操作が勝つ。
+ */
+export function applyWidgetPendingToggles<
+  T extends { id: string; done: boolean }
+>(list: T[], actions: WidgetPendingAction[]): T[] {
+  const byId = new Map<string, boolean>();
+  for (const a of actions) {
+    if (a.kind === 'toggle' && a.taskId) byId.set(a.taskId, !!a.done);
+  }
+  if (!byId.size) return list;
+  return list.map((t) =>
+    byId.has(t.id) ? { ...t, done: byId.get(t.id) as boolean } : t
+  );
+}
+
 export interface FlushOp {
   actionId: string;
   kind: MutationKind;
@@ -103,13 +122,20 @@ export interface FlushPlan {
 
 function startPayload(a: WidgetPendingAction): Record<string, unknown> {
   return {
-    name: a.name,
+    name: a.name || '',
     materialId: a.materialId ?? null,
-    // タスク開始は教材から科目を継承する（アプリの開始経路と同じ）
-    subject: a.materialId ? '' : a.subject || '',
+    // タスクの科目は教材の有無によらず記録へ写す（単独タスクは科目が判定の軸）
+    subject: a.subject || '',
+    // Worker が科目をタスクから引き直す保険（科目が欠けた保留アクション用）
+    ...(a.taskId ? { taskId: a.taskId } : {}),
     tempId: a.tempId,
     startedAt: isoJstFromEpochMs(a.startedAtEpochMs ?? a.createdAtEpochMs),
-    material: a.material || '',
+    // タスク自体が教材（教材 ID＝タスク ID）のとき教材名はタスク名
+    // （旧ウィジェットが親名を積んだ保留アクションも寄せ直す）
+    material:
+      a.materialId && a.taskId && a.materialId === a.taskId
+        ? a.name || ''
+        : a.material || '',
   };
 }
 

@@ -1,4 +1,6 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_BASE } from './config';
+import type { MockExamInput, MockExamItem } from './mockExam';
 import { BUILD_DATE_ISO } from './version';
 
 // ---------- 型（Worker の /api/data・/api/calendar の返却形状に一致） ----------
@@ -191,14 +193,103 @@ export function post(path: string, body: unknown): Promise<any> {
   return request(path, { method: 'POST', body: JSON.stringify(body) });
 }
 
-/** ErrorBoundary が捕まえたレンダー例外を Worker へ送る（実機例外の特定用） */
+/**
+ * ErrorBoundary が捕まえたレンダー例外を Worker へ送る（実機例外の特定用）。
+ * 例外直後は JS が不安定で送信が完了しないことがあるため、まず
+ * AsyncStorage のキューへ残し、送信できた分だけ消す。次回起動・
+ * フォアグラウンド復帰でも flushClientLogQueue が再送する。
+ */
+const CLIENT_LOG_QUEUE_KEY = 'dash_clientlog_queue_v1';
+const CLIENT_LOG_QUEUE_MAX = 5;
+
+interface ClientLogEntry {
+  label: string;
+  message: string;
+  stack: string;
+  build: string;
+}
+
+let flushingClientLog = false;
+
+async function readClientLogQueue(): Promise<ClientLogEntry[]> {
+  try {
+    const raw = await AsyncStorage.getItem(CLIENT_LOG_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (e): e is ClientLogEntry =>
+        !!e &&
+        typeof e === 'object' &&
+        typeof (e as ClientLogEntry).message === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** キューに残った例外報告を送る（送れた分だけ消す） */
+export async function flushClientLogQueue(): Promise<void> {
+  if (flushingClientLog) return;
+  flushingClientLog = true;
+  try {
+    const queue = await readClientLogQueue();
+    if (!queue.length) return;
+    const rest: ClientLogEntry[] = [];
+    for (const entry of queue) {
+      try {
+        await post('/api/client-log', entry);
+      } catch {
+        rest.push(entry);
+      }
+    }
+    await AsyncStorage.setItem(
+      CLIENT_LOG_QUEUE_KEY,
+      JSON.stringify(rest.slice(-CLIENT_LOG_QUEUE_MAX))
+    ).catch(() => {});
+  } catch {
+    /* 報告の失敗でアプリを止めない */
+  } finally {
+    flushingClientLog = false;
+  }
+}
+
+function enqueueClientLog(entry: ClientLogEntry): void {
+  void (async () => {
+    try {
+      const queue = await readClientLogQueue();
+      queue.push(entry);
+      await AsyncStorage.setItem(
+        CLIENT_LOG_QUEUE_KEY,
+        JSON.stringify(queue.slice(-CLIENT_LOG_QUEUE_MAX))
+      );
+    } catch {
+      /* 保存できなければ即時送信だけ試す */
+    }
+    await flushClientLogQueue();
+  })().catch(() => {});
+}
+
 export function reportClientError(label: string, error: Error): void {
-  void post('/api/client-log', {
+  enqueueClientLog({
     label,
-    message: error?.message ?? String(error),
-    stack: error?.stack ?? '',
+    message: (error?.message ?? String(error)).slice(0, 500),
+    stack: (error?.stack ?? '').slice(0, 4000),
     build: BUILD_DATE_ISO,
-  }).catch(() => {});
+  });
+}
+
+/**
+ * 起動したことを1件だけ報告する（報告経路自体が実機から届くかの確認用。
+ * 例外が出たときに「報告が来ない」のか「例外自体が無い」のかを分ける）
+ */
+export function reportLaunchPing(): void {
+  enqueueClientLog({
+    label: 'launch',
+    message: 'app launch',
+    stack: '',
+    build: BUILD_DATE_ISO,
+  });
 }
 
 /** パスワード → トークン（Worker の /api/auth/login） */
@@ -230,12 +321,15 @@ export function toggleTask(id: string, done: boolean): Promise<any> {
 export function recordStart(
   name: string,
   materialId?: string | null,
-  subject?: string | null
+  subject?: string | null,
+  taskId?: string | null
 ): Promise<any> {
   return post('/api/record/start', {
     name,
     ...(materialId ? { materialId } : {}),
     ...(subject ? { subject } : {}),
+    // 科目が欠けたとき Worker がタスクの科目を引き直すための保険
+    ...(taskId ? { taskId } : {}),
   });
 }
 
@@ -318,7 +412,7 @@ export interface RecordSheetDay {
   wake: string;
   sleep: string;
   memo: string;
-  /** その日（AM2:00〜翌AM2:00）に帰属するタイマー記録 */
+  /** その日（AM3:00〜翌AM3:00、記録日）に帰属するタイマー記録 */
   sessions?: RecordSheetSession[];
   /** 帯の背景スパン（計画カレンダー＝生活カレンダーの全イベント。
    * Worker が帯窓と重なる日ごとに返す。クライアント側で軸座標へ変換） */
@@ -485,6 +579,7 @@ export function kadaiAdd(body: {
   due: string;
   est: string;
   date: string;
+  idempotencyKey?: string;
 }): Promise<any> {
   return post('/api/kadai/add', body);
 }
@@ -493,6 +588,7 @@ export function freetaskAdd(body: {
   title: string;
   date: string;
   est: string;
+  idempotencyKey?: string;
 }): Promise<any> {
   return post('/api/freetask/add', body);
 }
@@ -535,6 +631,56 @@ export function calendarDelete(body: {
 
 export function calendarCopy(href: string): Promise<any> {
   return post('/api/calendar/copy', { href });
+}
+
+// ---------- 模試カルテ（Worker /api/mock-exams） ----------
+export type { MockExamInput, MockExamItem } from './mockExam';
+
+export interface MockExamsResponse {
+  ok: boolean;
+  items: MockExamItem[];
+}
+
+/** 模試結果の一覧（date 降順、lossRate は 0〜1） */
+export function getMockExams(): Promise<MockExamsResponse> {
+  return get('/api/mock-exams') as Promise<MockExamsResponse>;
+}
+
+export function addMockExam(
+  body: MockExamInput
+): Promise<{ ok: boolean; item: MockExamItem }> {
+  return post('/api/mock-exams/add', body) as Promise<{
+    ok: boolean;
+    item: MockExamItem;
+  }>;
+}
+
+export function updateMockExam(
+  body: MockExamInput & { id: string }
+): Promise<{ ok: boolean; item: MockExamItem }> {
+  return post('/api/mock-exams/update', body) as Promise<{
+    ok: boolean;
+    item: MockExamItem;
+  }>;
+}
+
+export function deleteMockExam(id: string): Promise<{ ok: boolean }> {
+  return post('/api/mock-exams/delete', { id }) as Promise<{ ok: boolean }>;
+}
+
+/** 解き直しタスクを作る（タイトルは Worker が reviewTaskTitle と同じ規則で付ける） */
+export function createReviewTask(body: {
+  subject: string;
+  question: string;
+  exam?: string;
+  date?: string;
+  est?: number;
+}): Promise<{ ok: boolean; id: string; title: string }> {
+  return post('/api/mock-exams/review-task', body) as Promise<{
+    ok: boolean;
+    id: string;
+    title: string;
+  }>;
 }
 
 // ---------- 予定フォーム（Web 版 formFromEvent / payloadFromForm と同一規則） ----------

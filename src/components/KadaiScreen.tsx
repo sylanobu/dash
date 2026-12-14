@@ -44,13 +44,19 @@ import {
   fmtDurMin,
   pad,
   parseYmd,
-  todayJst,
+  taskTodayJst,
 } from '../lib/date';
 import { syncOpenRecord } from '../lib/timerStore';
-import { startTimer } from '../lib/timerOps';
+import { startTimer, timerStartBlockMessage } from '../lib/timerOps';
+import { postHomeFlash, requestHomeTimerScroll } from '../lib/homeTimerScroll';
+import { taskTimerStartInput } from '../lib/timerSessionPlan';
 import { hapticSelection } from '../lib/haptics';
 import { requestResync, useResyncHandler } from '../lib/resync';
-import { noteDashData } from '../lib/widgetSync';
+import { createFetchGate } from '../lib/fetchGate';
+import {
+  applyWidgetPendingToData,
+  noteDashData,
+} from '../lib/widgetSync';
 import { C, FONT, common } from '../lib/theme';
 import { useTabBarClearance } from '../lib/useTabBarClearance';
 import { TaskEditPopup } from './EditPopups';
@@ -96,8 +102,8 @@ export default function KadaiScreen() {
   const bottomClearance = useTabBarClearance(30);
   const [data, setData] = useState<DashData | null>(null);
   const [mode, setMode] = useState<Mode>('tasks');
-  const [ym, setYm] = useState(() => todayJst().slice(0, 7));
-  const [sel, setSel] = useState(() => todayJst());
+  const [ym, setYm] = useState(() => taskTodayJst().slice(0, 7));
+  const [sel, setSel] = useState(() => taskTodayJst());
   const [cache, setCache] = useState<Record<string, MonthResponse>>({});
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -131,23 +137,28 @@ export default function KadaiScreen() {
     if (data) noteDashData(data);
   }, [data]);
 
+  // 取得の世代判定: 古い取得結果が後から届いて上書きしない
+  const fetchGateRef = useRef(createFetchGate());
+  const loadDataRef = useRef<() => Promise<boolean>>(async () => false);
   const loadData = useCallback(async (): Promise<boolean> => {
+    const generation = fetchGateRef.current.begin();
     const fetchStartedAt = Date.now();
     try {
       const r = await fetchDataWithCache();
+      if (!fetchGateRef.current.isCurrent(generation)) return false;
       if (r.fromCache) {
         // 表示中の楽観表示は古いキャッシュで巻き戻さない
-        setData((prev) => prev ?? r.data);
+        setData((prev) => prev ?? applyWidgetPendingToData(applyPendingToData(r.data)));
         setDataCachedAt(r.cachedAt);
         setDataFailure(r.failure);
         return false;
       }
       // 取得開始後のローカル操作は取得結果へ重ねて巻き戻さない
-      setData(applyPendingToData(r.data));
+      setData(applyWidgetPendingToData(applyPendingToData(r.data)));
       // 計測中セッションは単一ストアへ同期する（画面ごとの古い複製を参照しない）
       const keptLocal = syncOpenRecord(r.data.openRecord, fetchStartedAt);
       if (keptLocal || getLastMutationAtMs() > fetchStartedAt || hasPendingAdds()) {
-        setTimeout(() => void loadData(), 1500);
+        setTimeout(() => void loadDataRef.current(), 1500);
       }
       setDataCachedAt(null);
       setDataFailure(null);
@@ -157,6 +168,9 @@ export default function KadaiScreen() {
       return false;
     }
   }, [signOut]);
+  useEffect(() => {
+    loadDataRef.current = loadData;
+  }, [loadData]);
 
   /** 同じ月の取得を1本にまとめる（再同期と月表示 effect の二重取得防止） */
   const fetchMonthOnce = useCallback(
@@ -325,7 +339,7 @@ export default function KadaiScreen() {
 
         const jobs: Promise<boolean>[] = [];
         if (payload.data) {
-          setData(payload.data);
+          setData(applyWidgetPendingToData(applyPendingToData(payload.data)));
           syncOpenRecord(payload.data.openRecord, payload.fetchedAtMs);
           setDataCachedAt(null);
           setDataFailure(null);
@@ -418,13 +432,44 @@ export default function KadaiScreen() {
         if (next) {
           flash('完了しました', {
             label: '元に戻す',
-            onPress: async () => {
-              await runMutation(
+            onPress: () => {
+              // 元に戻すも即時描画（通常の toggle と同じ楽観更新）
+              setCache((c) => {
+                const out: Record<string, MonthResponse> = {};
+                for (const [k, v] of Object.entries(c)) {
+                  out[k] = {
+                    ...v,
+                    tasks: v.tasks.map((t) =>
+                      t.id === item.id ? { ...t, done: false } : t
+                    ),
+                    kadai: v.kadai.map((t) =>
+                      t.id === item.id ? { ...t, done: false } : t
+                    ),
+                  };
+                }
+                return out;
+              });
+              setData((d) =>
+                d
+                  ? {
+                      ...d,
+                      kadai: d.kadai.map((t) =>
+                        t.id === item.id ? { ...t, done: false } : t
+                      ),
+                      todayTasks: d.todayTasks.map((t) =>
+                        t.id === item.id ? { ...t, done: false } : t
+                      ),
+                    }
+                  : d
+              );
+              void runMutation(
                 'toggle',
                 { id: item.id, done: false },
                 'タスクを未完了に戻す'
-              ).catch(() => {});
-              reloadMonth();
+              ).catch(() => {
+                flash('保存に失敗しました');
+                reloadMonth();
+              });
             },
           });
         }
@@ -437,30 +482,35 @@ export default function KadaiScreen() {
   );
 
   /**
-   * タイマー開始（timerOps 経由）。開始できたらホームへ移動して
-   * 実行中タイマーを見せる。
+   * タイマー開始（timerOps 経由）。押した瞬間にホームへ移動し、
+   * タイマーカードが見える位置（最上部）までスクロールさせる
+   * （本人指示 2026-12-12。フォーカスモードは開かない）。
+   * 開始送信の完了は待たない（即時描画）。同期的に分かる
+   * ブロック（計測中）の場合だけ移動せずメッセージを出す。
+   * 送信結果の通知は移動後のホーム側で出す。
    */
   const start = useCallback(
     async (item: DashTask) => {
       hapticSelection(); // Phase 10: 開始の触覚
-      const r = await startTimer({
-        name: item.title,
-        materialId: item.materialId ?? null,
-        material: item.material || '',
-        subject: '',
-        taskId: item.id,
-      });
-      if (r.status === 'blocked' || r.status === 'failed') {
-        flash(r.message || '開始に失敗しました');
+      const blocked = timerStartBlockMessage();
+      if (blocked) {
+        flash(blocked);
         return;
       }
-      // Phase 9: 別タブから開始したらホームへ移動して実行中タイマーを見せる
+      // 教材・科目の解決は taskTimerStartInput（元教材が無ければタスク自体が教材）
+      const resultPromise = startTimer(taskTimerStartInput(item));
+      requestHomeTimerScroll();
       router.navigate('/');
-      if (r.status === 'queued') {
-        flash(queuedMessage(r.queuedReason));
+      const r = await resultPromise;
+      if (r.status === 'blocked' || r.status === 'failed') {
+        postHomeFlash(r.message || '開始に失敗しました');
         return;
       }
-      flash('タイマーを開始しました');
+      if (r.status === 'queued') {
+        postHomeFlash(queuedMessage(r.queuedReason));
+        return;
+      }
+      postHomeFlash('タイマーを開始しました');
       loadData();
     },
     [flash, loadData]
@@ -650,7 +700,10 @@ export default function KadaiScreen() {
 
   const pack = cache[ym] || { ym, tasks: [], kadai: [] };
   // 月取得の結果が古くても、保留中のローカル操作で表示を守る
-  const src = applyPendingToTasks(mode === 'kadai' ? pack.kadai : pack.tasks);
+  const src = applyPendingToTasks(
+    mode === 'kadai' ? pack.kadai : pack.tasks,
+    mode
+  );
   const dateOf = useCallback(
     (t: DashTask) => (mode === 'kadai' ? t.due || '' : t.date || '').slice(0, 10),
     [mode]
@@ -660,7 +713,7 @@ export default function KadaiScreen() {
     [src, dateOf]
   );
 
-  const today = data?.today || todayJst();
+  const today = data?.today || taskTodayJst();
   const overdueKadai = useMemo(
     () =>
       mode === 'kadai'
@@ -867,6 +920,7 @@ export default function KadaiScreen() {
                 runMutation(
                   'kadaiAdd',
                   {
+                    tempId: t.id,
                     title: t.title,
                     due: t.due || '',
                     est: t.est != null ? String(t.est) : '',
@@ -896,6 +950,7 @@ export default function KadaiScreen() {
                 runMutation(
                   'freetaskAdd',
                   {
+                    tempId: t.id,
                     title: t.title,
                     date: t.date || '',
                     est: t.est != null ? String(t.est) : '',
@@ -949,7 +1004,7 @@ function KadaiAddPopup({
     if (onLocalAdd) {
       // 描画優先: 一時タスクを即時挿入して閉じる（API は呼び出し側が裏で実行）
       onLocalAdd({
-        id: `temp-${Date.now()}`,
+        id: `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         title: title.trim(),
         done: false,
         due,
@@ -1057,7 +1112,7 @@ function FreeAddPopup({
     if (onLocalAdd) {
       // 描画優先: 一時タスクを即時挿入して閉じる（API は呼び出し側が裏で実行）
       onLocalAdd({
-        id: `temp-${Date.now()}`,
+        id: `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         title: title.trim(),
         done: false,
         due: '',
